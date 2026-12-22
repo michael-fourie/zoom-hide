@@ -89,7 +89,9 @@ export class World {
   }
 
   private syncCams() {
-    const rig = this.rig; rig.apply(this.camA);
+    const rig = this.rig, W = this.comp.merged.width, H = this.comp.merged.height;
+    for (const c of [this.camA, this.camB]) if (Math.abs(rig.shift) > 1e-3) c.setViewOffset(W, H, 0, rig.shift * H, W, H); else if (c.view?.enabled) c.clearViewOffset();
+    rig.apply(this.camA);
     const a = this.levels[rig.n]?.anchor;
     if (!a) return;
     const B = this.camB;

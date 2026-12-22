@@ -25,7 +25,8 @@ export class Rig {
   private flight: Flight | null = null;
   /** When set the rig orbits this body-sized subject and cannot change level. */
   lock: { level: number; pos: THREE.Vector3; min: number; max: number } | null = null;
-  enabled = true;
+  /** Shifts the picture up by this fraction of the view height, so a bottom dock does not cover the subject. */
+  shift = 0; tshift = 0;
   constructor(private terrain: RigTerrain) {}
 
   get dist() { return BASE_DIST * RATIO ** -(this.z - this.n); }
@@ -80,7 +81,8 @@ export class Rig {
     }
     this.reframe();
     this.yaw = lerp(this.yaw, this.tyaw, e); this.pitch = lerp(this.pitch, this.tpitch, e);
-    if (this.lock) { this.target.lerp(this.lock.pos, e); return; }
+    this.shift = lerp(this.shift, this.tshift, e);
+    if (this.lock && this.n === this.lock.level) { this.target.lerp(this.lock.pos, e); return; }
     const r = Math.hypot(this.target.x, this.target.z); const max = PLATE_RADIUS + 1.5;
     if (r > max) { this.target.x *= max / r; this.target.z *= max / r; }
     this.target.y = lerp(this.target.y, this.terrain.heightAt(this.n, this.target.x, this.target.z), 1 - Math.exp(-dt * 8));
@@ -101,8 +103,7 @@ export class Rig {
     this.z = this.tz = lerp(f.z0, f.z1, s);
     const last = Math.floor(f.z1 + 1e-6);
     // Where should the focus be in the current frame? The destination expressed up/down the anchor chain.
-    let gx = f.x, gy = f.y;
-    for (let i = last - 1; i >= this.n; i--) { const a = this.terrain.anchor(i); if (!a) break; gx = a.x + gx / RATIO; gy = a.z + gy / RATIO; }
+    let [gx, gy] = this.n <= last ? this.express(last, f.x, f.y) : [0, 0];
     if (this.n > last) { gx = this.target.x; gy = this.target.z; }
     // Converge well before the next hand-off.
     const left = Math.max(0.001, this.n < last ? Math.min(1, (this.n + 0.75 - this.z)) : 1 - f.t);
@@ -111,8 +112,23 @@ export class Rig {
     if (f.pitch !== undefined) this.tpitch = f.pitch; if (f.yaw !== undefined) this.tyaw = f.yaw;
     if (f.t >= 1) this.flight = null;
   }
+  /** Follow somebody else's camera, given as they reported it. */
+  track(v: { z: number; x: number; y: number; yaw: number; pitch: number }, dt: number) {
+    this.flight = null; this.vx = this.vy = 0;
+    if (Math.abs(v.z - this.z) > 1.6) this.jump(v.z, v.x, v.y);
+    const e = 1 - Math.exp(-dt * 6); this.tz = v.z; this.z = lerp(this.z, v.z, e); this.reframe();
+    const g = this.express(clamp(Math.floor(v.z), 0, LEVEL_COUNT - 1), v.x, v.y);
+    this.target.x = lerp(this.target.x, g[0], e); this.target.z = lerp(this.target.z, g[1], e);
+    this.tyaw = this.yaw + Math.atan2(Math.sin(v.yaw - this.yaw), Math.cos(v.yaw - this.yaw)); this.tpitch = v.pitch;
+  }
+  /** A point on level `l`, in the units of the current frame. */
+  private express(l: number, x: number, y: number): [number, number] {
+    for (let i = l - 1; i >= this.n; i--) { const a = this.terrain.anchor(i); if (!a) break; x = a.x + x / RATIO; y = a.z + y / RATIO; }
+    for (let i = l; i < this.n; i++) { const a = this.terrain.anchor(i); if (!a) break; x = (x - a.x) * RATIO; y = (y - a.z) * RATIO; }
+    return [x, y];
+  }
   private reframe() {
-    if (this.lock) return;
+    if (this.lock && this.n === this.lock.level) return;
     while (this.z >= this.n + 1 && this.n < LEVEL_COUNT - 1) {
       const a = this.terrain.anchor(this.n)!;
       this.target.sub(a).multiplyScalar(RATIO); this.vx *= RATIO; this.vy *= RATIO; this.n++;
