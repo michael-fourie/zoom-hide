@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { LEVEL_COUNT, LEVELS, PLATE_RADIUS } from '../../shared/levels';
 import type { Body, HiderSnapshot, Phase, Player, RoomState, StrokeData, View } from '../../shared/protocol';
 import { createAudio } from '../audio';
-import { bodyOffset, calibrate, createCharacter, cssToScene, orientOnSurface, prewarmCharacters, sceneToCss, type AlbedoMapper, type Character } from '../character';
+import { bodyOffset, calibrate, createCharacter, cssToScene, orientOnSurface, poseGeometry, prewarmCharacters, sceneToCss, type AlbedoMapper, type Character } from '../character';
 import { World, type Pick } from '../engine/world';
 import { DEFAULT_LOOK, type Quality } from '../engine/types';
 import { clamp, lerp } from '../engine/kit';
@@ -14,7 +14,7 @@ import { Net } from './net';
 
 const ME = 'me'; // character id in practice
 const DEG = Math.PI / 180;
-const css = (hue: number) => `hsl(${hue} 85% 62%)`;
+const css = (hue: number) => `hsl(${Math.round(hue)}, 85%, 62%)`;
 const joinCode = () => new URLSearchParams(location.search).get('join')?.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4) || undefined;
 
 /** Phones start low, everything else high; the frame-rate governor trims resolution from there. */
@@ -201,12 +201,15 @@ export class Game {
     if (this.tools.brush.color !== col) this.ink.copy(cssToScene(this.tools.brush.color, this.look()));
     this.ui.setTools(this.tools);
     if (['pose', 'spin', 'tilt', 'roll', 'scale', 'gloss', 'glow'].some((k) => k in p)) this.updateBody();
+    if (this.tools.mode === was && was === 'paint' && this.world.rig.lock && ('pose' in p || 'scale' in p)) this.focusBody();
     if (this.tools.mode !== was) { if (this.tools.mode === 'paint') this.focusBody(); else this.release(); this.restyle(); }
   }
   private focusBody() {
-    const c = this.contact; if (!c || !this.mine) return; const s = this.mine.body.scale, pos = new THREE.Vector3().fromArray(this.mine.body.pos).add(c.point).multiplyScalar(0.5).addScaledVector(c.normal, 0.35 * s);
+    const c = this.contact; if (!c || !this.mine) return; const b = this.mine.body, s = b.scale, geo = poseGeometry(b.pose).geometry;
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    const pos = geo.boundingBox!.getCenter(new THREE.Vector3()).multiplyScalar(s).applyQuaternion(new THREE.Quaternion().fromArray(b.quat)).add(new THREE.Vector3().fromArray(b.pos));
     this.world.rig.cancelFlight(); if (this.world.rig.level !== c.level) this.world.rig.jump(c.level + 0.5, c.point.x, c.point.z);
-    this.world.rig.lock = { level: c.level, pos, min: 0.3, max: 1.08 - Math.log(s) / 3 }; this.world.rig.tz = c.level + (innerWidth < innerHeight ? 0.72 : 0.78); this.world.rig.tshift = innerWidth < 700 ? 0.13 : 0;
+    this.world.rig.lock = { level: c.level, pos, min: 0.3, max: 1.08 - Math.log(s) / 3 }; this.world.rig.tz = c.level + 0.72; this.world.rig.tshift = innerWidth < 700 ? 0.13 : 0;
   }
   private release() { const r = this.world.rig; if (!r.lock) return; r.tz = Math.min(r.tz, r.lock.level + 0.5); r.lock = null; r.tshift = 0; }
 

@@ -32,7 +32,7 @@ try {
   await shot(ana, '01-home');
   await ana.getByRole('button', { name: 'Host a game' }).click(); await ana.getByRole('button', { name: 'Open the lobby' }).click();
   await until(async () => (await phase(ana)) === 'lobby', 20000, 'host in lobby'); const room = await G(ana, () => window.__game.state.code); say('room', room);
-  for (const p of [ben, cy]) { await G(p, () => window.__game.refresh()); await p.getByRole('button', { name: /join/i }).filter({ hasNotText: /^Join$/ }).or(p.locator('button', { hasText: 'Join' })).last().click(); }
+  for (const p of [ben, cy]) { await G(p, () => window.__game.refresh()); await p.locator('button', { has: p.locator('.lobby-go') }).first().click(); }
   await until(async () => (await G(ana, () => window.__game.state.players.length)) === 3, 30000, 'three players'); need(true, 'two browsers joined from the open-lobby list');
   await G(ana, () => window.__game.net.send({ t: 'nextSeeker', id: window.__game.state.players.find((p) => p.name === 'Cy').id })); await shot(ana, '02-lobby');
   await ana.getByRole('button', { name: 'Start the game' }).click(); await until(async () => (await phase(cy)) === 'hiding', 20000, 'hiding');

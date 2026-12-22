@@ -73,7 +73,7 @@ export class World {
   touchShadows(level: number) { this.shadowDirty.add(level); }
 
   resize(w = this.canvas.clientWidth || innerWidth, h = this.canvas.clientHeight || innerHeight) {
-    const cap = this.quality === 0 ? 1.25 : this.quality === 1 ? 1.5 : 2;
+    const cap = this.quality === 0 ? 1.5 : this.quality === 1 ? 1.75 : 2;
     const pr = Math.min(devicePixelRatio || 1, cap) * this.resolution;
     this.renderer.setPixelRatio(pr); this.renderer.setSize(w, h, false);
     const s = this.renderer.getDrawingBufferSize(new THREE.Vector2());

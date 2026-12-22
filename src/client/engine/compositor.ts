@@ -81,7 +81,7 @@ export class Compositor {
     { t: u(null), tBloom: u(null), tBlur: u(null), tD: u(null), iP: u(new THREE.Matrix4()), focus: u(10), dof: u(0.3), exposure: u(1), bloom: u(0.2), thr: u(1), vig: u(0.2), sat: u(1), con: u(1), time: u(0), fade: u(0), tint: u(new THREE.Vector3(1, 1, 1)), res: u(new THREE.Vector2()) });
 
   constructor(private renderer: THREE.WebGLRenderer, private quality: Quality) {
-    const s = quality === 0 ? 0 : 4;
+    const s = 4;
     this.a = sceneTarget(s); this.b = sceneTarget(s);
     for (let i = 0; i < 6; i++) this.down.push(colorTarget());
     for (let i = 0; i < 5; i++) this.up.push(colorTarget());
@@ -114,7 +114,7 @@ export class Compositor {
     m.tA.value = this.a.texture; m.tB.value = this.b.texture; m.tDA.value = this.a.depthTexture; m.tDB.value = this.b.depthTexture;
     if (camB) {
       m.iVPB.value.copy(camB.matrixWorld).multiply(camB.projectionMatrixInverse); m.camB.value.copy(camB.position);
-      m.R.value = camA ? 9 * Math.pow(60, Math.max(0, reveal * 1.35 - 0.35)) * Math.min(1, 0.35 + reveal * 2) : 1e6;
+      m.R.value = camA ? 9 * Math.pow(16, Math.max(0, reveal * 1.35 - 0.35)) * Math.min(1, 0.35 + reveal * 2) : 1e6;
       m.opacity.value = Math.min(1, reveal * 4);
     }
     runQuad(r, this.mergeMat, this.merged);
