@@ -1,5 +1,5 @@
 import type { LobbySummary, RoomState, Settings } from '../../shared/protocol';
-import type { BrushKind } from '../character/types';
+import type { BrushKind, PoseInfo } from '../character/types';
 
 /** Everything the hider's paint/pose panel edits. */
 export interface HiderTools {
@@ -30,6 +30,8 @@ export interface UIHandlers {
   onMute(muted: boolean): void;
   onQuality(q: 0 | 1 | 2): void; // reloads
   onPractice(): void; // solo sandbox: explore, pose and paint with no lobby
+  /** Host sends everyone back to the lobby (C2S 'endGame'). The buttons only appear when this is provided. */
+  onEndGame?(): void;
 }
 
 export interface HudFrame {
@@ -56,4 +58,13 @@ export interface UI {
   tagFeedback(hit: boolean, text: string): void;
   scanResult(level: number, count: number): void;
   roundSummary(o: { winner: 'seeker' | 'hiders'; reason: string; gains: Record<string, number>; state: RoomState }): void;
+  /** Level the local hider's body is on (null = not placed yet). Marks the ladder and gates "I'm hidden". Optional to call. */
+  setMyBody(level: number | null): void;
+}
+
+export interface UIOptions {
+  /** Pose picker entries, in Body.pose order. Defaults to POSES from client/character. */
+  poses?: readonly PoseInfo[];
+  /** Quality actually in use, for the settings menu when none is saved. */
+  quality?: 0 | 1 | 2;
 }
