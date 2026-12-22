@@ -4,6 +4,8 @@ import type { Atom, Bond } from './quantum-geo';
 
 /** Atom palette (linear). */
 export interface Palette { C: number[]; N: number[]; H: number[]; O: number[]; Mg: number[] }
+/** One chlorophyll, one set of colours, at every scale it is seen. */
+export const CHL: Palette = { C: [0.026, 0.13, 0.05], N: [0.026, 0.095, 0.42], H: [0.4, 0.5, 0.34], O: [0.46, 0.05, 0.028], Mg: [0.7, 0.25, 0.042] };
 /** Level-9 units per angstrom: the whole macrocycle spans the plate. */
 export const ANG = 2.5;
 const R: Record<keyof Palette, number> = { C: 1.32, N: 1.38, H: 0.86, O: 1.3, Mg: 2.05 };

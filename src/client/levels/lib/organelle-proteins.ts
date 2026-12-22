@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { fbm3, mulberry32, smoothstep } from '../../engine/kit';
-import type { Lobe } from './organelle-mol';
+import { type Lobe } from './organelle-mol';
 
 /** Protein templates and the shared floor plan of the thylakoid membrane, in level 7 units. y=0 is the lipid head plane. */
 export type ProteinKind = 'lhc' | 'psii' | 'psi' | 'b6f' | 'atp' | 'atpRotor' | 'rubisco' | 'pc' | 'fd' | 'fnr';
@@ -73,11 +73,11 @@ export function tearSdf(x: number, z: number): number {
   const pore = Math.hypot(x - 6.3, z + 5.4) - 0.62 - 0.06 * Math.sin(Math.atan2(z + 5.4, x - 6.3) * 5);
   return Math.min((Math.abs(v) - w) * 0.86, pore);
 }
-/** Height of the lipid head plane: gentle rolling, level round the portal and round the origin's hand-off. */
+/** Height of the lipid head plane: gentle rolling, level round the portal and flat where it becomes level 6's granum disc. */
 export function sheetHeight(x: number, z: number): number {
   const r = Math.hypot(x, z), a = Math.hypot(x - ANCHOR7[0], z - ANCHOR7[1]);
-  const w = (fbm3(x * 0.16 + 3, 1.7, z * 0.16 + 9, 3) - 0.44) * 4.2, far = (fbm3(x * 0.055, 8.2, z * 0.055, 2) - 0.36) * 17 * smoothstep(12, 30, r);
-  return w * (0.22 + 0.78 * smoothstep(0.9, 4.5, a)) * (0.35 + 0.65 * smoothstep(0.5, 5, r)) + far;
+  const w = (fbm3(x * 0.16 + 3, 1.7, z * 0.16 + 9, 3) - 0.44) * 2.6, flat = 1 - smoothstep(15, 24, r);
+  return w * (0.22 + 0.78 * smoothstep(0.9, 4.5, a)) * (0.35 + 0.65 * smoothstep(0.5, 5, r)) * flat;
 }
 
 let plan: Placed[] | null = null;
@@ -93,7 +93,7 @@ export function membranePlan(): Placed[] {
   };
   put('lhc', ANCHOR7[0], ANCHOR7[1], 0.3, 1);
   const marks: [ProteinKind, number, number, number][] = [
-    ['atp', 5.2, 5.6, 0.4], ['atp', -1.7, -6.4, 2.2], ['atp', -7.4, 4.1, 4.1], ['atp', 8.3, -1.6, 1.2], ['atp', -0.9, 1.1, 5.2], ['atp', 2.4, -8.6, 3.0],
+    ['atp', 5.2, 5.6, 0.4], ['atp', -1.7, -6.4, 2.2], ['atp', -7.4, 4.1, 4.1], ['atp', 8.3, -1.6, 1.2], ['atp', -2.2, 1.2, 5.2], ['atp', 2.4, -8.6, 3.0],
     ['psii', -3.6, 4.2, 0.5], ['psii', 2.2, -3.4, 2.3], ['psii', 1.4, 7.4, 1.2], ['psii', -8.4, 0.4, 0.2], ['psii', 7.0, 2.1, 1.0], ['psii', 4.9, -7.7, 0.3],
     ['psi', 5.0, -1.7, 0.9], ['psi', -5.0, 7.3, 3.6], ['psi', -1.6, -3.4, 5.3], ['psi', 8.4, 5.6, 2.0],
     ['b6f', 0.4, 3.9, 0.9], ['b6f', -5.8, 1.6, 2.4], ['b6f', 5.2, -4.0, 1.9], ['b6f', -4.6, -6.6, 0.4], ['b6f', 5.9, 8.3, 1.1],
@@ -101,7 +101,17 @@ export function membranePlan(): Placed[] {
   ];
   for (const [k, x, z, a] of marks) put(k, x, z, a);
   const mix: [ProteinKind, number][] = [['lhc', 0.46], ['psii', 0.22], ['b6f', 0.1], ['psi', 0.08], ['atp', 0.03], ['fnr', 0.045], ['pc', 0.025], ['fd', 0.02]];
-  const fill = (n: number, r0: number, r1: number, pad: number) => { for (let i = 0; i < n; i++) { const a = r() * 6.2832, q = Math.sqrt(r0 * r0 + r() * (r1 * r1 - r0 * r0)); let u = r(), k: ProteinKind = 'lhc'; for (const [m, w] of mix) { if (u < w) { k = m; break; } u -= w; } const x = Math.cos(a) * q, z = Math.sin(a) * q; if (free(x, z, FOOT[k], pad)) put(k, x, z); } };
+  const fill = (n: number, r0: number, r1: number, pad: number) => { for (let i = 0; i < n; i++) { const a = r() * 6.2832, q = Math.sqrt(r0 * r0 + r() * (r1 * r1 - r0 * r0)); let u = r(), k: ProteinKind = 'lhc'; for (const [m, w] of mix) { if (u < w) { k = m; break; } u -= w; } const x = Math.cos(a) * q, z = Math.sin(a) * q; if (k === 'pc' && q > 11) k = 'atp'; if (k === 'atp' && q > 17.5) k = 'psii'; if (free(x, z, FOOT[k], pad)) put(k, x, z); } };
   fill(1100, 0, 11, 0.93); fill(9000, 11, 44, 0.95);
   return (plan = out);
+}
+
+/** Distant proteins as a handful of big beads each: used by level 7 near its border and by level 6 on the same disc, so they coincide. */
+export function farBeads(ps: Placed[], place: (p: Placed) => THREE.Matrix4, k = 1): Lobe[] {
+  const out: Lobe[] = [], v = new THREE.Vector3();
+  for (const p of ps) for (const kind of (p.kind === 'atp' ? ['atpRotor', 'atp'] : [p.kind]) as ProteinKind[]) {
+    const T = template(kind), step = Math.max(1, Math.round(T.length / (kind === 'atp' ? 34 : kind === 'psii' || kind === 'psi' ? 18 : 9))), grow = kind === 'atp' ? 1.75 : 1.8, m = place(p);
+    for (let i = step >> 1; i < T.length; i += step) { const l = T[i]; if (l.y < -0.1) continue; v.set(l.x, l.y, l.z).applyMatrix4(m); out.push({ x: v.x, y: v.y, z: v.z, r: l.r * grow * k, c: l.c.clone().multiplyScalar(p.tint * 0.9) }); }
+  }
+  return out;
 }

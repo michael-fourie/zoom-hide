@@ -68,7 +68,7 @@ async function hide(p: P) {
       for (let k = 0; k < 8; k++) { v.set(k & 1 ? box.max.x : box.min.x, k & 2 ? box.max.y : box.min.y, k & 4 ? box.max.z : box.min.z).project(cam); const X = (v.x * 0.5 + 0.5) * W, Y = (0.5 - v.y * 0.5) * H; x0 = Math.min(x0, X); x1 = Math.max(x1, X); y0 = Math.min(y0, Y); y1 = Math.max(y1, Y); }
       for (let y = y0; y < y1; y += 6) for (let x = x0; x < x1; x += 6) { const h = world.pick(x, y, c.targets); if (h && h.object === c.targets[0]) { sum.add(world.sampleLinear(x, y, 0)); m++; } }
       sum.multiplyScalar(1 / Math.max(1, m)); const f = (k: THREE.Color) => k.toArray().map((q) => +q.toFixed(3));
-      out.push({ pose: POSES[s.pose].id, wanted: f(colours[i]), body: f(sum), css: [sceneToCss(colours[i]), sceneToCss(sum)], albedo: a.map((q) => +q.toFixed(3)), white: f(map.white), glow: +map.glowFor(colours[i]).toFixed(2), ms: +ms.toFixed(1), roundTrip: albedoToCss(displayToAlbedo('#6a8a40', map), map), inv: sceneToCss(cssToScene('#c08050', map.look), map.look) });
+      out.push({ pose: POSES[s.pose].id, wanted: f(colours[i]), body: f(sum), css: [sceneToCss(colours[i]), sceneToCss(sum)], albedo: a.map((q) => +q.toFixed(3)), white: f(map.white), glow: +map.glowFor(colours[i]).toFixed(2), ms: +ms.toFixed(1), roundTrip: albedoToCss(displayToAlbedo('#6a8a40', map), map), inv: sceneToCss(cssToScene('#c08050')) });
     });
   });
   world.touchShadows(n); lv.scene.updateMatrixWorld(true); world.render(1 / 60); todo.forEach((f) => f()); world.render(1 / 60); return out;

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { NOISE } from '../../engine/glsl';
-import { bakeTexture, extend } from '../../engine/kit';
+import { bakeTexture, extend, makeEnv, makeSun } from '../../engine/kit';
 
 export type V3 = [number, number, number];
 const g3 = (v: V3) => `vec3(${v.map((x) => x.toFixed(4)).join(',')})`;
@@ -13,6 +13,30 @@ export interface Haze { low: V3; mid: V3; high: V3; near: number; far: number; k
 export const hazeGlsl = (h: Haze) => /* glsl */ `
 vec3 qHaze(vec3 d){ vec3 c=mix(${g3(h.low)},${g3(h.mid)},smoothstep(-.75,-.12,d.y)); c=mix(c,${g3(h.high)},smoothstep(-.12,.5,d.y));
   float s=max(dot(normalize(d*vec3(1.,.35,1.)),normalize(${g3([h.key[0], 0.1, h.key[2]])})),0.); return c+${g3(h.glow)}*(pow(s,3.)*.6+pow(s,14.)*.4)*smoothstep(-.8,.05,d.y); }
+`;
+
+/** Levels 8, 9 and 10 sit in one another, so they share one lamp, one sky and no atmosphere of their own. */
+export const KEY: V3 = [0.85, 0.95, 0.5];
+export const still = (time: { value: number }): Haze => ({ low: [0, 0, 0], mid: [0, 0, 0], high: [0, 0, 0], glow: [0, 0, 0], near: 900, far: 1000, key: KEY, time });
+export const molSun = (map: number, extent: number) => { const s = makeSun(KEY, 0xffeccc, 4.1, map, extent); s.shadow.normalBias = (extent / map) * 7; s.shadow.bias = -0.0008; return s; };
+export const molEnv = (r: THREE.WebGLRenderer) => makeEnv(r, { top: 0xaed6e2, horizon: 0x5c978c, bottom: 0x21473c, intensity: 0.34, lights: [
+  { dir: [0.7, 1, 0.45], color: 0xfff0d8, size: 0.3, intensity: 3 }, { dir: [-0.9, 0.5, -0.5], color: 0x86c8ff, size: 0.42, intensity: 1.2 }, { dir: [-0.2, 0.35, 1], color: 0xffb494, size: 0.32, intensity: 0.8 }] });
+
+/**
+ * The magnesium's glowing skin: slow granules of light with ember lanes between them. `p` is in level 10 units from the top of
+ * the atom; level 9 draws the whole atom with it and level 10 continues the same pattern under the nucleus.
+ */
+export const MGSKIN = /* glsl */ `
+float qBand(float w,float f){ return 1.-smoothstep(.1,.42,w*f); }
+vec2 qMg(vec3 p){ float w=max(length(dFdx(p)),length(dFdy(p))); vec3 u=p+(vec3(zhNoise(p*.13),zhNoise(p*.13+9.),zhNoise(p*.13+17.))-.5)*7.;
+  float a=1.-abs(zhNoise(u*.17)*2.-1.), b=1.-abs(zhNoise(u*.46+5.)*2.-1.), c=zhNoise(p*1.5+3.)-.5, d=zhNoise(p*4.3)-.5, e=zhNoise(p*11.)-.5;
+  a*=a; b*=b; float lane=mix(0.50,a,qBand(w,.17))*.6+mix(0.50,b,qBand(w,.46))*.4; float fine=c*qBand(w,1.5)*.5+d*qBand(w,4.3)*.3+e*qBand(w,11.)*.2;
+  return vec2(clamp(1.-lane*1.05+fine*.5,0.,1.3),lane); }
+vec3 qMgCol(vec2 m){ return mix(vec3(.4,.1,.016),vec3(.8,.33,.062),smoothstep(.1,1.,m.x)); }
+vec3 qMgGlow(vec2 m,float f){ return vec3(.2,.055,.007)*(.35+m.x)+vec3(.3,.1,.015)*pow(f,2.4); }
+float qMgH(vec3 u,vec2 k){ float a=1.-abs(zhNoise(u*.17)*2.-1.),b=1.-abs(zhNoise(u*.46+5.)*2.-1.); return a*a*k.x+b*b*k.y; }
+vec3 qMgBump(vec3 n,vec3 p){ float w=max(length(dFdx(p)),length(dFdy(p))),e=max(.12,w); vec2 k=vec2(.6*qBand(w,.17),.4*qBand(w,.46)); vec3 u=p+(vec3(zhNoise(p*.13),zhNoise(p*.13+9.),zhNoise(p*.13+17.))-.5)*7.;
+  float h=qMgH(u,k); vec3 g=(vec3(qMgH(u+vec3(e,0.,0.),k),qMgH(u+vec3(0.,e,0.),k),qMgH(u+vec3(0.,0.,e),k))-h)/e; return normalize(n+(g-n*dot(g,n))*.38); }
 `;
 
 /** Camera-centred backdrop, always behind everything. */
@@ -99,12 +123,12 @@ export function haloMesh(items: { p: THREE.Vector3; r: number; c: V3; a: number;
   g.setAttribute('aP', new THREE.InstancedBufferAttribute(new Float32Array(items.flatMap((i) => [i.p.x, i.p.y, i.p.z, i.r])), 4));
   g.setAttribute('aC', new THREE.InstancedBufferAttribute(new Float32Array(items.flatMap((i) => [i.c[0] * i.a, i.c[1] * i.a, i.c[2] * i.a, i.seed])), 4));
   const m = new THREE.Mesh(g, new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uT: time },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, premultipliedAlpha: true, uniforms: { uT: time },
     vertexShader: `attribute vec4 aP,aC; varying vec2 vU; varying vec4 vC; varying float vK; void main(){ vU=position.xy; vC=aC; vec4 p=viewMatrix*vec4(aP.xyz,1.);
-      vK=smoothstep(aP.w*.6,aP.w*2.2,-p.z); p.xy+=position.xy*aP.w; p.z+=aP.w*${push.toFixed(3)}; gl_Position=projectionMatrix*p; }`,
+      vK=1.; p.xy+=position.xy*aP.w; p.z+=aP.w*${push.toFixed(3)}; gl_Position=projectionMatrix*p; }`,
     fragmentShader: `varying vec2 vU; varying vec4 vC; varying float vK; uniform float uT; ${NOISE}
       void main(){ float r=length(vU); if(r>1.) discard; float n=zhNoise(vec3(vU*2.3+vC.w*9.,uT*.12+vC.w))*.65+zhNoise(vec3(vU*5.1-vC.w*5.,uT*.17))*.35;
-      float a=pow(1.-r,2.)*(.35+1.3*n); gl_FragColor=vec4(vC.rgb*a*vK*(.92+.08*sin(uT*1.3+vC.w*40.)),1.); }`,
+      float a=pow(1.-r,2.)*(.35+1.3*n); gl_FragColor=vec4(vC.rgb*a*vK*(.92+.08*sin(uT*1.3+vC.w*40.)),0.); }`,
   }));
   m.frustumCulled = false; m.renderOrder = 5;
   return m;
@@ -116,10 +140,10 @@ export function motes(n: number, rng: () => number, time: { value: number }, box
   for (let i = 0; i < n; i++) { p[i * 3] = (rng() - 0.5) * box[0]; p[i * 3 + 1] = y0 + rng() * box[1]; p[i * 3 + 2] = (rng() - 0.5) * box[2]; s[i] = rng(); }
   g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('aS', new THREE.BufferAttribute(s, 1));
   const m = new THREE.Points(g, new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uT: time },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, premultipliedAlpha: true, uniforms: { uT: time },
     vertexShader: `attribute float aS; uniform float uT; varying float vA; void main(){ vec3 q=position+vec3(sin(uT*.13+aS*40.),sin(uT*.21+aS*70.)*.6,cos(uT*.11+aS*90.))*.5;
       vec4 p=modelViewMatrix*vec4(q,1.); gl_Position=projectionMatrix*p; float px=${size.toFixed(3)}*(.4+aS)*projectionMatrix[1][1]*400./-p.z; gl_PointSize=clamp(px,1.,14.); vA=min(px,1.)*(.5+.5*sin(uT*(.5+aS)+aS*60.))*smoothstep(.5,2.,-p.z); }`,
-    fragmentShader: `varying float vA; void main(){ float r=length(gl_PointCoord-.5)*2.; gl_FragColor=vec4(${g3(color)}*vA*pow(max(1.-r,0.),2.),1.); }`,
+    fragmentShader: `varying float vA; void main(){ float r=length(gl_PointCoord-.5)*2.; gl_FragColor=vec4(${g3(color)}*vA*pow(max(1.-r,0.),2.),0.); }`,
   }));
   m.frustumCulled = false; m.renderOrder = 6;
   return m;

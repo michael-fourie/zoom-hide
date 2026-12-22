@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { NOISE } from '../../engine/glsl';
 import { bakeTexture, clamp, fbm3, mulberry32, runQuad } from '../../engine/kit';
 import { V } from './micro-kit';
+import { WIN_R } from './micro-window';
 
 /** Epidermis relief for level 4. One 26-unit tile, periodic, computed on the GPU and read back for the CPU. */
 export const TILE = 26;
@@ -17,7 +18,7 @@ export const DEWS: { x: number; z: number; r: number }[] = [
 export const veinX = (z: number) => 5.6 + 0.8 * Math.sin((2 * Math.PI * z) / TILE + 0.6);
 
 export interface Skin {
-  /** Half float RGBA: height, edge distance, id, vein mask. */
+  /** Half float RGBA: height, edge distance, id, vein weight 0..1 (up to 2 under stomata and the window). */
   data: THREE.Texture; normal: THREE.Texture; at(x: number, z: number): number; vein(x: number, z: number): number; normalAt(x: number, z: number): THREE.Vector3;
 }
 export function bakeSkin(renderer: THREE.WebGLRenderer, size: number): Skin {
@@ -31,14 +32,14 @@ export function bakeSkin(renderer: THREE.WebGLRenderer, size: number): Skin {
     if (q < 1.75) d[k + 3] = 0;
     for (const s of STOMATA) if (near(d[k] - s.x, d[k + 1] - s.z, 1.5)) d[k + 3] = 0;
   }
-  d[own] = ANCHOR.x; d[own + 1] = ANCHOR.z; d[own + 2] = 0.4; d[own + 3] = 1;
+  d[own] = ANCHOR.x; d[own + 1] = ANCHOR.z; d[own + 2] = 0.4; d[own + 3] = 0;
   const seeds = new THREE.DataTexture(d, G, G, THREE.RGBAFormat, THREE.FloatType); seeds.needsUpdate = true;
   const rt = new THREE.WebGLRenderTarget(size, size, { type: THREE.HalfFloatType, depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, anisotropy: 4 });
   const mat = new THREE.ShaderMaterial({
     depthTest: false, depthWrite: false,
     uniforms: { tS: { value: seeds }, st: { value: STOMATA.map((s) => new THREE.Vector4(s.x, s.z, s.a, s.s)) }, sop: { value: STOMATA.map((s) => s.open) } },
     vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,0.,1.); }',
-    fragmentShader: `precision highp float; varying vec2 vUv; ${NOISE}
+    fragmentShader: `precision highp float; varying vec2 vUv; ${NOISE} ${WIN_R}
 #define PX ${(TILE / size).toFixed(7)}
       uniform sampler2D tS; uniform vec4 st[${STOMATA.length}]; uniform float sop[${STOMATA.length}];
       const float T=26.; const int G=14;
@@ -51,27 +52,25 @@ export function bakeSkin(renderer: THREE.WebGLRenderer, size: number): Skin {
         for(int i=0;i<${STOMATA.length};i++){ vec2 q=wrp(p-st[i].xy); float c=cos(st[i].z),s=sin(st[i].z); q=vec2(c*q.x+s*q.y,-s*q.x+c*q.y)/st[i].w;
           float e=(length(q/vec2(1.55,1.2))-1.)*1.3; ds=min(ds,e*st[i].w); float pr=length(q/vec2(.98,.5*max(sop[i],.6))); pit=max(pit,1.-smoothstep(.75,1.15,pr)); }
         float da=length(p-vec2(${ANCHOR.x},${ANCHOR.z}));
-        float calm=smoothstep(.0,1.,ds)*smoothstep(1.,2.1,da);
+        vec2 pa=p-vec2(${ANCHOR.x},${ANCHOR.z}); float dw=da-winR(atan(pa.y,pa.x))/20.; float inV=(1.-smoothstep(.7,1.9,abs(vx)))*(1.-smoothstep(4.,10.5,abs(p.y)));
+        float calm=smoothstep(.0,1.,ds)*smoothstep(.0,.9,dw)*(1.-.75*inV); vec2 met=vec2(1.+.5*inV,1.-.5*inV);
         // lobed, interlocking outlines
         vec2 w=vec2(zhNoiseT(u*(34./T),34.),zhNoiseT(u*(34./T)+vec2(0.,0.)+17.,34.))-.5;
         vec2 w2=vec2(zhNoiseT(u*(72./T)+5.,72.),zhNoiseT(u*(72./T)+31.,72.))-.5;
         vec2 q=p+(w*1.5+w2*.22)*calm;
         ivec2 c0=ivec2(floor((q+13.)/T*float(G)));
         vec2 mr=vec2(9.); float md=99.; float id=0.; ivec2 mc=c0;
-        for(int j=-2;j<=2;j++)for(int i=-2;i<=2;i++){ vec4 s=sd(c0+ivec2(i,j)); if(s.w<.5) continue; vec2 r=wrp(s.xy-q); float dd=dot(r,r); if(dd<md){ md=dd; mr=r; id=s.z; mc=c0+ivec2(i,j); } }
-        float e=0.; float hard=9.; for(int j=-3;j<=3;j++)for(int i=-3;i<=3;i++){ vec4 s=sd(mc+ivec2(i,j)); if(s.w<.5) continue; vec2 r=wrp(s.xy-q); vec2 df=r-mr; if(dot(df,df)>1e-4){ float dd=dot(.5*(mr+r),normalize(df)); hard=min(hard,dd); e+=exp(-9.*min(dd,8.)); } } e=max(0.,mix(hard,-log(max(e,1e-20))/9.,.85));
-        // vein: long brick cells
-        float vw=1.75; float inV=step(abs(vx),vw); vec2 wv=(w*.35+w2*.12); float cx=(vx+wv.x+vw)/(2.*vw)*5.; float col=clamp(floor(cx),0.,4.); float bw=2.*vw/5.;
-        float cy=(p.y+wv.y+13.)/T*10.+zhHash(col*3.1+.5); float row=floor(cy); float ev=-log(exp(-11.*(cx-col)*bw)+exp(-11.*(col+1.-cx)*bw)+exp(-11.*fract(cy)*2.6)+exp(-11.*(1.-fract(cy))*2.6))/11.;
-        if(inV>.5){ e=max(min(ev,(vw-abs(vx))*1.4),0.); id=zhHash(vec2(col,mod(row,10.))+3.7); } else e=min(e,abs(vx)-vw);
+        for(int j=-2;j<=2;j++)for(int i=-2;i<=2;i++){ vec4 s=sd(c0+ivec2(i,j)); if(s.w<.5) continue; vec2 r=wrp(s.xy-q)*met; float dd=dot(r,r); if(dd<md){ md=dd; mr=r; id=s.z; mc=c0+ivec2(i,j); } }
+        float e=0.; float hard=9.; for(int j=-3;j<=3;j++)for(int i=-3;i<=3;i++){ vec4 s=sd(mc+ivec2(i,j)); if(s.w<.5) continue; vec2 r=wrp(s.xy-q)*met; vec2 df=r-mr; if(dot(df,df)>1e-4){ float dd=dot(.5*(mr+r),normalize(df)); hard=min(hard,dd); e+=exp(-9.*min(dd,8.)); } } e=max(0.,mix(hard,-log(max(e,1e-20))/9.,.85));
+        e=max(min(e,max(dw,0.)),0.);
         e=max(min(e,max(ds,0.)),0.);
         float x=min((sqrt(e*e+.0016)-.04)/.5,1.); float pil=1.-pow(1.-x,3.);
-        float amp=mix(.34,.48,zhHash(id*91.7+1.)); amp=mix(amp,.3,inV); amp=mix(.26,amp,smoothstep(.7,2.,da));
+        float amp=mix(.34,.48,zhHash(id*91.7+1.)); amp=mix(amp,.3,inV); amp=mix(.26,amp,smoothstep(1.,2.2,da));
         float h=(pil-1.)*amp+(amp-.4)*.55*smoothstep(.0,.5,e);
-        h+=1.05*pow(max(0.,cos(clamp(vx/3.1,-1.,1.)*1.5708)),2.2);
-        h+=(zhFbmT(vUv,4.)-.5)*.45*smoothstep(1.,3.,da);
-        float under=smoothstep(.12,-.25,ds); h=mix(h,mix(h,-.12,.6),under); h-=pit*2.1;
-        gl_FragColor=vec4(h,min(e,2.),fract(id*17.31),inV+2.*under); }`,
+        h+=.5*pow(max(0.,cos(clamp(vx/3.1,-1.,1.)*1.5708)),2.2)*(1.-smoothstep(4.,11.5,abs(p.y)));
+        h+=(zhFbmT(vUv,4.)-.5)*.45*smoothstep(1.4,3.4,da);
+        float under=smoothstep(.12,-.25,ds); h=mix(h,mix(h,-.12,.6),under); h-=pit*2.1; if(dw<0.) h=-.26;
+        gl_FragColor=vec4(h,min(e,2.),fract(id*17.31),max(inV,2.*under)); }`,
   });
   runQuad(renderer, mat, rt); mat.dispose(); seeds.dispose();
   const raw = new Uint16Array(size * size * 4); renderer.readRenderTargetPixels(rt, 0, 0, size, size, raw);

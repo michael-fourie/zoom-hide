@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { mulberry32 } from '../../engine/kit';
-import { bakeLobes, relaxedPoints, type Lobe, type LobeMaps } from './organelle-mol';
+import { extend, mulberry32 } from '../../engine/kit';
+import { NOISE } from '../../engine/glsl';
+import { bakeLobes, lobeMaterial, relaxedPoints, type Lobe, type LobeMaps } from './organelle-mol';
 
 export interface Clipped { geo: THREE.BufferGeometry; /** Boundary segments [x0,z0,x1,z1], keep side on the left. */ edge: number[][] }
 /** Height-field grid clipped where keep(x,z) < 0. `skip` drops whole cells. `down` flips it to face -Y. */
@@ -32,10 +33,10 @@ export function headTile(): Head[] {
   const r = mulberry32(4242), n = 1650;
   return (heads = relaxedPoints(n, TILE / 2, 31, 16).map(([x, z]) => ({ x, z, r: 0.071 + r() * 0.02, dy: (r() - 0.5) * 0.07, k: r() })));
 }
-/** Per-head albedo before macro tint: mostly teal, a scatter of other lipid species. */
+/** Per-head albedo before macro tint: mostly chlorophyll green, a scatter of other lipid species. */
 export function headColor(k: number, c = new THREE.Color()): THREE.Color {
-  if (k > 0.975) return c.set(0xd9cfa6); if (k > 0.95) return c.set(0x7aa9bd); if (k > 0.92) return c.set(0x86a96c);
-  const t = (k * 13.7) % 1; return c.setRGB(0.05 + t * 0.05, 0.2 + t * 0.12, 0.19 + ((k * 5.3) % 1) * 0.11);
+  if (k > 0.975) return c.set(0xd9cfa6); if (k > 0.95) return c.set(0x6fae9a); if (k > 0.92) return c.set(0x86a96c);
+  const t = (k * 13.7) % 1; return c.setRGB(0.055 + t * 0.06, 0.21 + t * 0.13, 0.085 + ((k * 5.3) % 1) * 0.08);
 }
 export function headMaps(renderer: THREE.WebGLRenderer, size: number): LobeMaps {
   const lobes: Lobe[] = headTile().map((h) => ({ x: h.x, z: h.z, y: h.dy, r: h.r, c: headColor(h.k) }));
@@ -43,5 +44,15 @@ export function headMaps(renderer: THREE.WebGLRenderer, size: number): LobeMaps 
 }
 /** Slow drifts between lipid domains, identical on beads and on the baked far field. */
 export const MACRO = /* glsl */ `
-vec3 zhMacro(vec2 p){ float a=zhNoise(p*.23+3.),b=zhNoise(p*.41+17.),c=zhNoise(p*.11+40.); vec3 t=mix(vec3(.62,.98,.86),vec3(1.45,1.25,.55),smoothstep(.32,.72,a)); t=mix(t,vec3(1.2,.62,1.3),smoothstep(.58,.8,b)*.7); return t*(1.1+.6*c); }
+vec3 zhMacro(vec2 p){ float a=zhNoise(p*.23+3.),b=zhNoise(p*.41+17.),c=zhNoise(p*.11+40.); vec3 t=mix(vec3(.72,1.,1.),vec3(1.4,1.2,.62),smoothstep(.25,.78,a)); t=mix(t,vec3(1.,.82,.8),smoothstep(.5,.85,b)*.6); return t*(1.22+.3*c); }
 `;
+/** Multiplies any lit material by the domain tint; k and o map this level's xz to level 7 units. */
+export function macroTint<T extends THREE.Material>(m: T, k = 1, o: [number, number] = [0, 0]): T {
+  extend(m, `macro${k}`, (s) => {
+    const at = `zhMacro((vMP-vec2(${o[0].toFixed(4)},${o[1].toFixed(4)}))*${k.toFixed(4)})`;
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vMP;').replace('#include <project_vertex>', '#include <project_vertex>\nvMP=(modelMatrix*vec4(transformed,1.)).xz;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec2 vMP;\n${NOISE}\n${MACRO}`).replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\ndiffuseColor.rgb*=${at};`).replace('float roughnessFactor=roughness*zhT.a;', `float roughnessFactor=roughness*zhT.a; diffuseColor.rgb*=${at};`);
+  }); return m;
+}
+/** The lipid sheet. Level 6 wears the very same skin on the disc that level 7 lies on. */
+export const sheetMaterial = (maps: LobeMaps, p: THREE.MeshStandardMaterialParameters = {}, k = 1, o: [number, number] = [0, 0]) => macroTint(lobeMaterial(maps, { vertexColors: false, roughness: 0.95, ...p }, 0.9, 0.3), k, o);

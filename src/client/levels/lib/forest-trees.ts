@@ -86,7 +86,8 @@ function crownFn(s: CrownSpec): (d: THREE.Vector3) => number {
   for (let i = 0; i < s.lumps; i++) { const y = 1 - ((i + 0.5) / s.lumps) * 1.35, a = i * 2.399 + r() * 0.9, q = Math.sqrt(Math.max(0, 1 - y * y)); const R = 0.50 + r() * 0.26; L.push({ c: V(Math.cos(a) * q * R, y * R, Math.sin(a) * q * R), r: 0.27 + r() * 0.2 }); }
   return (d) => { let m = 0; for (const l of L) { const b = d.dot(l.c), q = b * b - l.c.lengthSq() + l.r * l.r; if (q > 0) m = Math.max(m, b + Math.sqrt(q)); } return m * (0.94 + 0.14 * fbm3(d.x * 3 + s.seed, d.y * 3, d.z * 3, 3)); };
 }
-export interface Detail { core: number; cards: number; size: number }
+/** leafy: real leaf size instead of the oversized leaves that read well from the air. */
+export interface Detail { core: number; cards: number; size: number; leafy?: boolean }
 export function broadleaf(s: CrownSpec, d: Detail): THREE.BufferGeometry {
   const g = new Geo(), f = crownFn(s), r = mulberry32(s.seed + 7); const S = V(s.rx, s.ry, s.rx);
   const at = (q: THREE.Vector3, k: number) => V(q.x * S.x * k, s.cy + q.y * S.y * k, q.z * S.z * k);
@@ -99,15 +100,15 @@ export function broadleaf(s: CrownSpec, d: Detail): THREE.BufferGeometry {
   };
   if (d.core > 0) { // opaque inner hull
     const ico = new THREE.IcosahedronGeometry(1, d.core); const p = ico.attributes.position;
-    for (let i = 0; i < p.count; i += 3) { const u0 = r() * 0.6, v0 = r() * 0.6, sz = 0.38; const id = [0, 1, 2].map((k) => { const q = V().fromBufferAttribute(p, i + k).normalize(); const o = info(q); const [u, v] = tileUV(2, u0 + (k === 1 ? sz : 0), v0 + (k === 2 ? sz : 0)); return g.vert(at(q, o.R * (d.cards ? 0.92 : 1)), o.n, u, v, o.ao * (d.cards ? 0.55 : 0.95)); }); g.i.push(...id); }
+    for (let i = 0; i < p.count; i += 3) { const sz = d.leafy ? 0.8 : 0.38, u0 = r() * (0.98 - sz), v0 = r() * (0.98 - sz); const id = [0, 1, 2].map((k) => { const q = V().fromBufferAttribute(p, i + k).normalize(); const o = info(q); const [u, v] = tileUV(2, u0 + (k === 1 ? sz : 0), v0 + (k === 2 ? sz : 0)); return g.vert(at(q, o.R * (d.cards ? 0.92 : 1)), o.n, u, v, o.ao * (d.cards ? 0.55 : 0.95)); }); g.i.push(...id); }
     ico.dispose();
   }
   const N = d.cards;
   for (let i = 0; i < N; i++) {
     const y = 1 - ((i + 0.5) / N) * 1.55, a = i * 2.39996 + r() * 0.5, q0 = Math.sqrt(Math.max(0, 1 - y * y)); const q = V(Math.cos(a) * q0, y, Math.sin(a) * q0); const o = info(q);
-    const tilt = i % 4 === 3 ? 0.85 : 0.42; const cn = o.n.clone().add(V((r() - 0.5) * 2 * tilt, (r() - 0.5) * 2 * tilt, (r() - 0.5) * 2 * tilt)).normalize();
-    const ax = V(r() - 0.5, r() - 0.5, r() - 0.5).cross(cn).normalize(), ay = V().crossVectors(cn, ax); const h = d.size * (0.7 + r() * 0.65) * 0.5; const c = at(q, o.R * (0.95 + r() * 0.09)); const nn = o.n.clone().multiplyScalar(0.72).addScaledVector(cn, 0.28).normalize(); const br = o.ao * (0.88 + r() * 0.26);
-    const ids = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => { const pp = c.clone().addScaledVector(ax, u * h).addScaledVector(ay, v * h); const vn = nn.clone().addScaledVector(ax, u * 0.22).addScaledVector(ay, v * 0.22).normalize(); return g.vert(pp, vn, ...tileUV(s.tile, u * 0.5 + 0.5, v * 0.5 + 0.5), br * (0.92 + 0.1 * v)); });
+    const tilt = i % 4 === 3 ? 0.85 : d.leafy ? 0.6 : 0.42; const cn = o.n.clone().add(V((r() - 0.5) * 2 * tilt, (r() - 0.5) * 2 * tilt, (r() - 0.5) * 2 * tilt)).normalize();
+    const ax = V(r() - 0.5, r() - 0.5, r() - 0.5).cross(cn).normalize(), ay = V().crossVectors(cn, ax); const h = d.size * (0.7 + r() * 0.65) * 0.5; const c = at(q, o.R * (d.leafy ? 0.9 + r() * 0.19 : 0.95 + r() * 0.09)); const nn = o.n.clone().multiplyScalar(0.72).addScaledVector(cn, 0.28).normalize(); const br = o.ao * (0.88 + r() * 0.26);
+    const ids = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => { const pp = c.clone().addScaledVector(ax, u * h).addScaledVector(ay, v * h); const vn = nn.clone().addScaledVector(ax, u * 0.22).addScaledVector(ay, v * 0.22).normalize(); return g.vert(pp, vn, ...tileUV(d.leafy ? 3 : s.tile, u * 0.5 + 0.5, v * 0.5 + 0.5), br * (0.92 + 0.1 * v)); });
     g.quadIdx(ids[0], ids[1], ids[2], ids[3]);
   }
   return g.build();
@@ -123,7 +124,7 @@ export function conifer(s: ConiferSpec, layers: number, per: number, seg: number
   const g = new Geo(), r = mulberry32(s.seed);
   // trunk and shaded heart
   const cone = (r0: number, y0: number, y1: number, n: number, c: number) => { const top = V(0, y1, 0); for (let i = 0; i < n; i++) { const a = (i / n) * 6.283, b = ((i + 1) / n) * 6.283; const A = V(Math.cos(a) * r0, y0, Math.sin(a) * r0), B = V(Math.cos(b) * r0, y0, Math.sin(b) * r0); const nA = V(Math.cos(a), 0.4, Math.sin(a)).normalize(), nB = V(Math.cos(b), 0.4, Math.sin(b)).normalize(); g.i.push(g.vert(A, nA, ...tileUV(2, 0.2, 0.2), c * 0.6), g.vert(top, V(0, 1, 0), ...tileUV(2, 0.5, 0.9), c), g.vert(B, nB, ...tileUV(2, 0.8, 0.2), c * 0.6)); } };
-  cone(0.02, 0, 0.92, 5, 0.22); cone(s.r * 0.4, s.base * 0.95, 0.74, 7, 0.2);
+  if (layers > 4) cone(0.02, 0, 0.92, 5, 0.22); cone(s.r * 0.4, s.base * 0.95, 0.74, layers > 4 ? 7 : 4, 0.2);
   for (let l = 0; l < layers; l++) {
     const t = l / (layers - 1); const y = s.base + (0.94 - s.base) * Math.pow(t, 0.92); const R = s.r * Math.pow(1 - t, 0.82) * (0.9 + r() * 0.2) + 0.035; const n = Math.max(4, Math.round(per * (1 - t * 0.45))); const off = r() * 6.28;
     for (let i = 0; i < n; i++) {
@@ -140,6 +141,11 @@ const SUNISH = V(0.5, 0, 0.1);
 export function coniferProxy(s: ConiferSpec, n = 8): THREE.BufferGeometry {
   const g = new Geo(); const rows: [number, number][] = [[s.base * 0.9, s.r * 0.82], [s.base + 0.35 * (0.94 - s.base), s.r * 0.62], [0.96, 0.02]]; let pr: number[] = [];
   rows.forEach(([y, R], k) => { const ro: number[] = []; for (let i = 0; i <= n; i++) { const a = (i / n) * 6.283; ro.push(g.vert(V(Math.cos(a) * R, y, Math.sin(a) * R), V(Math.cos(a), 0.4, Math.sin(a)).normalize(), 0, 0, 1)); } if (k) for (let i = 0; i < n; i++) g.quadIdx(pr[i], ro[i], ro[i + 1], pr[i + 1]); pr = ro; });
+  return g.build();
+}
+/** Opaque ragged cone: throws a spruce-shaped shadow without speckling the tree itself. */
+export function coniferShade(s: ConiferSpec, layers = 9, n = 18): THREE.BufferGeometry {
+  const g = new Geo(); let pr: number[] = []; const N = layers * 2; for (let k = 0; k <= N; k++) { const t = k / N, y = s.base + (0.97 - s.base) * t, R0 = s.r * Math.pow(1 - t, 0.85) * (k & 1 ? 0.62 : 0.95) + 0.004; const ro: number[] = []; for (let i = 0; i <= n; i++) { const a = (i / n) * 6.2832, R = R0 * (0.78 + 0.22 * Math.sin((i % n) * 2.4 + (k >> 1) * 1.9)); ro.push(g.vert(V(Math.cos(a) * R, y, Math.sin(a) * R), V(0, 1, 0), 0, 0, 1)); } if (k) for (let i = 0; i < n; i++) g.quadIdx(pr[i], ro[i], ro[i + 1], pr[i + 1]); pr = ro; }
   return g.build();
 }
 /** Generic bent tube: points with radii; uv.x wraps `ur` times, uv.y runs with length * vr. */

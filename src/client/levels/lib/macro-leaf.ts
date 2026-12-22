@@ -58,9 +58,11 @@ vec3 leafV(vec2 p){ vec4 L=leafF(p); vec2 q=p+.1*(vec2(zhNoise(p*2.1),zhNoise(p*
 vec2 leafP(vec2 uv){ return (uv-.5)*vec2(21.,15.75); }`;
 export const LEAF_UV = new THREE.Vector4(1 / 21, 1 / 15.75, 0.5, 0.5);
 
-export interface LeafMaps { color: THREE.Texture; slope: THREE.Texture; detail: THREE.Texture | null }
+/** Middle and width of the square with extra detail around the way down. */
+export const PATCH = { x: 1.45, z: 3.15 }, PW = 3.4;
+export interface LeafMaps { color: THREE.Texture; slope: THREE.Texture; detail: THREE.Texture | null; patch: THREE.Texture | null }
 /** drops: xyzr = centre x, z, radius, unused. Contact shadow and caustic are baked under them. */
-export function bakeLeaf(r: THREE.WebGLRenderer, w: number, drops: THREE.Vector4[], sun: THREE.Vector3, detail: number): LeafMaps {
+export function bakeLeaf(r: THREE.WebGLRenderer, w: number, drops: THREE.Vector4[], sun: THREE.Vector3, detail: number, patch: number): LeafMaps {
   const size: [number, number] = [w, Math.round(w * 0.75)]; const D = drops.slice(0, 48); while (D.length < 48) D.push(new THREE.Vector4(99, 99, 0.01, 0));
   const sh = new THREE.Vector2(-sun.x, -sun.z).normalize();
   const color = bakeTexture(r, {
@@ -97,23 +99,35 @@ export function bakeLeaf(r: THREE.WebGLRenderer, w: number, drops: THREE.Vector4
       vec2 aux(vec2 uv){ vec2 w=.06*vec2(zhNoiseT(uv*12.,12.),zhNoiseT(uv*12.+5.,12.)); vec3 a=vorB(uv*13.+w*3.,13.),b=vorB(uv*62.+w*9.,62.); float v=smoothstep(.13,.02,a.x);
         return vec2(clamp(.32+.3*smoothstep(0.,.3,b.x)+.22*(b.y-.5)+.3*v,0.,1.),v); }`,
   });
-  return { color, slope, detail: dt };
+  // The spot the camera dives into: every vein order plus the jigsaw of skin cells that level 4 then shows full size.
+  const pt = !patch ? null : bakeSlope(r, {
+    size: [patch, patch], world: [PW, PW], G: 1.6, repeat: false,
+    frag: `${LEAF_GLSL}
+    vec3 jig(vec2 p){ vec2 q=p*21.; q+=.34*(vec2(zhNoise(q*1.7),zhNoise(q*1.7+31.))-.5)+.42*vec2(sin(q.y*5.6+3.*zhNoise(q*.7)),sin(q.x*5.2+3.*zhNoise(q*.7+9.)))*.42; return vorB(q,0.); }
+    // z: finest veins, islands about four cells across
+    vec4 fin(vec2 p){ vec3 V=leafV(p),j=jig(p),v=vorB(p*4.6+.25*vec2(zhNoise(p*6.),zhNoise(p*6.+4.)),0.); float f=smoothstep(.085,.012,v.x)*(1.-V.y); return vec4(V.x*1.35,smoothstep(0.,.2,j.x),j.y,f); }
+    vec2 P(vec2 uv){ return (uv-.5)*${PW.toFixed(2)}+vec2(${PATCH.x.toFixed(3)},${PATCH.z.toFixed(3)}); }
+    float hgt(vec2 uv){ vec2 p=P(uv); vec4 k=fin(p); return k.x+.0052*k.y*(.75+.5*k.z)*(1.-.6*k.w)+.011*k.w+.003*zhFbm(p*30.); }
+    vec2 aux(vec2 uv){ vec4 k=fin(P(uv)); return vec2(clamp(.12+.55*k.y+.30*(k.z-.5)+.12*zhFbm(P(uv)*9.),0.,1.),k.w); }`,
+  });
+  return { color, slope, detail: dt, patch: pt };
 }
 
 /** Glossy cuticle over translucent tissue. */
 export function leafMaterial(maps: LeafMaps, key: string, o: { tint?: V3; bump?: number; gloss?: number; sss?: number } = {}): THREE.MeshPhysicalMaterial {
   const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.5, clearcoat: o.gloss ?? 0.65, clearcoatRoughness: 0.27, envMapIntensity: 1.2, side: THREE.DoubleSide, vertexColors: true });
-  extend(m, `leaf${key}${maps.detail ? 'D' : ''}`, (s) => {
-    s.uniforms.tC = { value: maps.color }; s.uniforms.tS = { value: maps.slope }; if (maps.detail) s.uniforms.tD = { value: maps.detail };
+  extend(m, `leaf${key}${maps.detail ? 'D' : ''}${maps.patch ? 'Q' : ''}`, (s) => {
+    s.uniforms.tC = { value: maps.color }; s.uniforms.tS = { value: maps.slope }; if (maps.detail) s.uniforms.tD = { value: maps.detail }; if (maps.patch) s.uniforms.tQ = { value: maps.patch };
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 zQ; varying vec3 zX,zZ;')
       .replace('#include <project_vertex>', '#include <project_vertex>\n zQ=uv*vec2(21.,15.75)-vec2(10.5,7.875); zX=normalize(normalMatrix*vec3(1.,0.,0.)); zZ=normalize(normalMatrix*vec3(0.,0.,1.));');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec2 zQ; varying vec3 zX,zZ; uniform sampler2D tC,tS${maps.detail ? ',tD' : ''};${SLOPE}`)
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec2 zQ; varying vec3 zX,zZ; uniform sampler2D tC,tS${maps.detail ? ',tD' : ''}${maps.patch ? ',tQ' : ''};${SLOPE}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         vec2 zuv=(zQ+vec2(10.5,7.875))/vec2(21.,15.75); vec3 zc=texture2D(tC,zuv).rgb; vec4 zs=texture2D(tS,zuv); diffuseColor.rgb*=zc*zc*vec3(${(o.tint ?? [1, 1, 1]).map((x) => x.toFixed(3)).join(',')});
-        ${maps.detail ? 'vec4 zd=texture2D(tD,zQ*.4),zd2=texture2D(tD,mat2(.8,.6,-.6,.8)*zQ*.17); diffuseColor.rgb*=.62+.72*zd.b+.2*(zd2.b-.45);' : ''}`)
+        ${maps.detail ? 'vec4 zd=texture2D(tD,zQ*.4),zd2=texture2D(tD,mat2(.8,.6,-.6,.8)*zQ*.17); diffuseColor.rgb*=.62+.72*zd.b+.2*(zd2.b-.45);' : ''}
+        ${maps.patch ? `vec2 zpv=(zQ-vec2(${PATCH.x},${PATCH.z}))/${PW.toFixed(2)}+.5; vec4 zq=texture2D(tQ,zpv); float zm=smoothstep(.5,.34,length(zpv-.5)+.1*(zd2.b-.45)); diffuseColor.rgb=mix(diffuseColor.rgb,zc*zc*(.60+.80*zq.b+.2*(zd2.b-.45))*mix(vec3(1.),vec3(1.32,1.16,1.5),zq.a*.6),zm);` : ''}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n roughnessFactor=clamp(zs.b*1.15${maps.detail ? '+.16*(zd.b-.4)' : ''},.16,1.);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-        vec3 zN0=normal; normal=zhBend(normal,(zhSl(zs,1.6)${maps.detail ? '+zhSl(zd,1.2)*.7+zhSl(zd2,1.2)*vec2(.4)' : ''})*${(o.bump ?? 1).toFixed(2)},zX,zZ);`)
+        vec3 zN0=normal; vec2 zg=zhSl(zs,1.6)${maps.detail ? '+zhSl(zd,1.2)*.7+zhSl(zd2,1.2)*vec2(.4)' : ''}; ${maps.patch ? 'zg=mix(zg,zhSl(zq,1.6)+zhSl(zd2,1.2)*vec2(.3),zm);' : ''} normal=zhBend(normal,zg*${(o.bump ?? 1).toFixed(2)},zX,zZ);`)
       .replace('#include <clearcoat_normal_fragment_maps>', '#include <clearcoat_normal_fragment_maps>\n clearcoatNormal=normalize(mix(zN0,normal,.32));')
       .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>\n${sssChunk([1.15, 1.25, 0.35], `${(o.sss ?? 1).toFixed(2)}*(1.05-.55*zs.a)`)}`);
   });
@@ -155,8 +169,8 @@ export function bladeGeometry(nu: number, nv: number, H = leafH, holes = true): 
   geo.setIndex(ix); geo.computeVertexNormals(); return geo;
 }
 /** Petiole continuing the midrib away from the base, sinking as it goes. */
-export function petiole(g: Geo, seg: number, nv: number, drop = 5) {
+export function petiole(g: Geo, seg: number, nv: number) {
   const y0 = leafH(-9.9, zc(-9.9));
-  const pts: V3[] = [[-8.2, leafH(-8.2, zc(-8.2)) - 0.18, zc(-8.2)], [-9.3, y0 - 0.16, zc(-9.3)], [-10.4, y0 - 0.2, zc(-10) - 0.05], [-13, y0 - 0.6, -0.9], [-16.5, y0 - drop * 0.45, -2.1], [-20, y0 - drop, -2.8], [-24, y0 - drop * 2, -3]];
-  g.tube(pts, (t, a) => (0.2 + 0.2 * smoothstep(0, 0.12, t) + 0.26 * t * t) * (1 - 0.18 * Math.max(0, Math.cos(a)) + 0.05 * Math.cos(a * 5)), (u, v, p) => { const n = noise3(p[0] * 2, u * 9, 3); return [0.24 + 0.16 * v + 0.1 * n, 0.33 - 0.2 * v + 0.05 * n, 0.07]; }, seg, nv);
+  const pts: V3[] = [[-8.2, leafH(-8.2, zc(-8.2)) - 0.18, zc(-8.2)], [-9.3, y0 - 0.16, zc(-9.3)], [-10.4, y0 - 0.2, zc(-10) - 0.05], [-12.2, y0 - 0.35, -0.75], [-14.3, y0 - 0.75, -1.35], [-16.2, y0 - 1.25, -2.2], [-17.6, y0 - 1.6, -3.1]];
+  g.tube(pts, (t, a) => (0.2 + 0.2 * smoothstep(0, 0.12, t) + 0.26 * t * t) * (1 - 0.18 * Math.max(0, Math.cos(a)) + 0.05 * Math.cos(a * 5)), (u, v, p) => { const n = noise3(p[0] * 2, u * 9, 3); if (v > 0.965) return [0.42, 0.3, 0.14]; if (v > 0.93) return [0.16, 0.08, 0.03]; return [0.24 + 0.16 * v + 0.1 * n, 0.33 - 0.2 * v + 0.05 * n, 0.07]; }, seg, nv);
 }

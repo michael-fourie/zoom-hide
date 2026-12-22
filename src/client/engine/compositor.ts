@@ -23,6 +23,8 @@ export interface MergeLayer {
   look: Look; cam: THREE.PerspectiveCamera; dist: number; rim: { inner: number; outer: number }; cutout: boolean;
   /** Colour correction reached at the rim, so the border matches the parent. */
   gain: THREE.Vector3; live: number; impostor: Impostor | null;
+  /** Height of the plane the focus lies on. */
+  y: number;
 }
 
 /**
@@ -44,15 +46,15 @@ export class Compositor {
     void main(){
       vec4 a=vec4(0.,0.,0.,50.); if(base<.5) a=texture2D(tAcc,vUv);
       vec4 dv=iP*vec4(vUv*2.-1.,1.,1.); vec3 dir=mat3(rot)*(dv.xyz/-dv.z); // one unit of view depth per t
-      vec3 c=vec3(0.); float q=50.,has=1.;
-      if(live>0.){ c=texture2D(tS,vUv).rgb; float d=texture2D(tSD,vUv).r; has=step(d,.999999); float z=near*far/(far-d*(far-near)); q=has>.5?z/distB-1.:50.; c=min(max(c,0.),vec3(60.)); if(any(isnan(c))) c=vec3(0.); c=grade(c); }
-      if(hasI>.5 && live<1.){ float t=(planeY-camB.y)/min(dir.y,-1e-3); vec4 s=iVP*vec4(camB+dir*t,1.); vec2 uv=s.xy/s.w*.5+.5;
+      vec3 c=vec3(0.); float q=50.,has=1.,t=(planeY-camB.y)/min(dir.y,-1e-3),qP=t/distB-1.;
+      if(live>0.){ vec4 S=texture2D(tS,vUv); c=S.rgb; float d=texture2D(tSD,vUv).r; has=step(d,.999999); float z=near*far/(far-d*(far-near)); q=has>.5?z/distB-1.:50.; if(cutout>.5){ has=S.a; c/=max(has,.02); if(q>40.&&has>0.) q=qP; } c=min(max(c,0.),vec3(60.)); if(any(isnan(c))) c=vec3(0.); c=grade(c); }
+      if(hasI>.5 && live<1.){ vec4 s=iVP*vec4(camB+dir*t,1.); vec2 uv=s.xy/s.w*.5+.5;
         vec2 dx=dFdx(uv),dy=dFdy(uv); vec4 I=textureGrad(tI,uv,dx,dy); float e=step(0.,uv.x)*step(uv.x,1.)*step(0.,uv.y)*step(uv.y,1.);
-        float hi=e*(cutout>.5?smoothstep(20.,0.,I.a):1.); float qi=(min(I.a,2.)*shotD)/distB; if(cutout>.5) I.rgb/=max(hi,.05);
-        c=mix(I.rgb,c,live); q=mix(qi,q,live); has=mix(hi,has,live); }
+        float hi=e,qi=(min(I.a,2.)*shotD)/distB; if(cutout>.5){ hi*=clamp(1.-I.a/50.,0.,1.); I.rgb/=max(hi,.02); qi=qP; }
+        float hl=mix(hi,has,live); c=mix(I.rgb*hi,c*has,live)/max(hl,.02); q=has>0.?mix(qi,q,live):qi; has=hl; }
       if(base>.5){ gl_FragColor=vec4(c,q); return; }
       vec3 pB=camB+dir*distB*(1.+min(q,40.)), pA=camB+dir*distB*(1.+min(a.a,40.));
-      float n=1.+(zhFbm(pB.xz*.22)-.5)*.5, nA=1.+(zhFbm(pA.xz*.22)-.5)*.5; float rB=length(pB.xz)*n, rA=length(pA.xz)*nA;
+      float n=1.+(zhFbm(pB.xz*.22)-.5)*.5, nA=1.+(zhFbm(pA.xz*.22)-.5)*.5; float rB=(cutout>.5?length(pB):length(pB.xz))*n, rA=(cutout>.5?length(pA):length(pA.xz))*nA; // objects have undersides: measure in 3D
       float m=(1.-smoothstep(rim.x,rim.y,rB))*has; if(cutout<.5 && q>40.) m=0.;
       // The parent stays in front only where it really is in front and stands outside the plate.
       float front=smoothstep(rim.y,rim.y*1.15,rA)*step(a.a,q-.02); m*=1.-front;
@@ -109,7 +111,7 @@ export class Compositor {
   merge(l: MergeLayer, base: boolean) {
     const m = this.mergeMat.uniforms, c = l.cam;
     m.tAcc.value = this.acc[this.cur].texture; m.tS.value = this.scene.texture; m.tSD.value = this.scene.depthTexture; m.base.value = base ? 1 : 0; m.live.value = l.live;
-    m.hasI.value = l.impostor ? 1 : 0; m.tI.value = l.impostor?.tex ?? null; if (l.impostor) { m.iVP.value.copy(l.impostor.vp); m.planeY.value = l.impostor.y; }
+    m.hasI.value = l.impostor ? 1 : 0; m.tI.value = l.impostor?.tex ?? null; if (l.impostor) { m.iVP.value.copy(l.impostor.vp); } m.planeY.value = l.y;
     m.cutout.value = l.cutout ? 1 : 0; m.distB.value = l.dist; m.near.value = c.near; m.far.value = c.far; m.camB.value.copy(c.position); m.iP.value.copy(c.projectionMatrixInverse); m.rot.value.copy(c.matrixWorld).setPosition(0, 0, 0);
     m.exposure.value = l.look.exposure; m.sat.value = l.look.saturation; m.con.value = l.look.contrast; m.tint.value.set(...l.look.tint); m.gain.value.copy(l.gain); m.rim.value.set(l.rim.inner, l.rim.outer);
     const next = 1 - this.cur; runQuad(this.renderer, this.mergeMat, this.acc[next]); this.cur = next;

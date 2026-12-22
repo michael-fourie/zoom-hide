@@ -1,29 +1,26 @@
 import * as THREE from 'three';
 import type { LevelFactory } from '../engine/types';
-import { fbm3, makeEnv, makeSun, mulberry32, noise3, smoothstep } from '../engine/kit';
-import { bakeDetail, haloMesh, hazeDome, motes, qmat, type Haze, type V3 } from './lib/quantum-mat';
-import { Builder, curveKnots, softHeight, sphereMesh, warpGrid } from './lib/quantum-geo';
+import { fbm3, mulberry32, noise3, smoothstep } from '../engine/kit';
+import { bakeDetail, haloMesh, MGSKIN, molEnv, molSun, motes, qmat, still, type V3 } from './lib/quantum-mat';
+import { Builder, curveKnots, softHeight, rimmedDisc, sphereMesh } from './lib/quantum-geo';
 import { nucleons } from './lib/quantum-porphyrin';
 
 const smax = (a: number, b: number, k: number) => { const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.max(a, b) + h * h * k * 0.25; };
 
 const build: LevelFactory = (ctx) => {
   const { q, rng } = ctx; const time = { value: 0 }; const scene = new THREE.Scene();
-  const haze: Haze = { low: [0.008, 0.006, 0.035], mid: [0.026, 0.02, 0.1], high: [0.06, 0.045, 0.21], glow: [0.4, 0.12, 0.09], near: 14, far: 42, key: [0.5, 1, 0.5], time };
-  scene.add(hazeDome(haze));
-  scene.environment = makeEnv(ctx.renderer, { top: 0x625cc0, horizon: 0x43305f, bottom: 0x1c1040, intensity: 0.5, lights: [
-    { dir: [0.5, 0.9, 0.4], color: 0xffeedd, size: 0.3, intensity: 5 }, { dir: [-0.9, 0.3, -0.4], color: 0x4fa8ff, size: 0.34, intensity: 3.5 }, { dir: [-0.3, 0.2, 1], color: 0xff6a3a, size: 0.3, intensity: 3 }] });
-  const sun = makeSun(haze.key, 0xfff0e2, 2.7, q(1024, 2048, 2048), 15); scene.add(sun);
+  const haze = still(time); scene.environment = molEnv(ctx.renderer); const sun = molSun(q(1024, 2048, 2048), 17); scene.add(sun);
   const ns = nucleons();
 
-  /* gluon field terrain, drawn up into a meniscus around each nucleon */
-  const base = (x: number, z: number) => { const r = Math.hypot(x, z), out = smoothstep(12, 30, r); const w = fbm3(x * 0.2 + 5, 1, z * 0.2, 2) * 3; const cell = 1 - Math.abs(noise3(x * 0.42 + w, 4, z * 0.42 - w) * 2 - 1);
-    return -1.5 + (fbm3(x * 0.12, 9, z * 0.12, 2) - 0.375) * (1.6 + out * 6) + cell * cell * 0.42 * (1 - smoothstep(18, 30, r)) + out * 1.6; };
+  /* The magnesium's own round top, sinking into a lit hollow where the nucleus lies. */
+  const MG = 41, ball = (r: number) => Math.sqrt(MG * MG - r * r) - MG;
+  const base = (x: number, z: number) => { const r = Math.hypot(x, z), k = 1 - smoothstep(9, 17.5, r); if (k <= 0) return ball(r); const w = fbm3(x * 0.2 + 5, 1, z * 0.2, 2) * 3; const cell = 1 - Math.abs(noise3(x * 0.42 + w, 4, z * 0.42 - w) * 2 - 1);
+    return ball(r) + k * (-2 + (fbm3(x * 0.12, 9, z * 0.12, 2) - 0.375) * 1.4 + cell * cell * 0.42); };
   const field = (x: number, z: number) => { let h = base(x, z); for (const n of ns) { const d = Math.hypot(x - n.p.x, z - n.p.z), R = n.r - 0.12; if (d < R * 1.35) { const s = d < R * 0.96 ? n.p.y + Math.sqrt(R * R - d * d) : n.p.y + R * 0.28 - (d - R * 0.96) * 3.4; h = smax(h, s - 0.12, 0.9); } } return h; };
 
   const plasma = bakeDetail(ctx.renderer, q(512, 1024, 1024), `
     vec2 H(vec2 uv){ vec2 w=vec2(zhFbmT(uv+.17,4.),zhFbmT(uv+.61,4.))-.5; vec2 p=uv+w*.34; vec2 w2=vec2(zhFbmT(p+.31,7.),zhFbmT(p+.83,7.))-.5; p+=w2*.12;
-      float a=1.-abs(zhFbmT(p,6.)*2.-1.), b=1.-abs(zhFbmT(p*1.+.4,14.)*2.-1.); float fine=zhFbmT(uv,40.);
+      float a=1.-abs(zhFbmT(p,6.)*2.-1.), b=1.-abs(zhFbmT(p*1.+.4,14.)*2.-1.); float fine=.5*zhNoiseT(uv*40.,40.)+.3*zhNoiseT(uv*80.,80.)+.2*zhNoiseT(uv*160.,160.);
       float fil=pow(clamp(a,0.,1.),7.); float h=.62-.42*fil+.26*(b*b-.5)+.2*(fine-.5); return vec2(clamp(h,0.,1.),clamp(fil*(.55+.7*b),0.,1.)); }`, 0.5);
 
   /* nucleons */
@@ -55,16 +52,18 @@ const build: LevelFactory = (ctx) => {
   const nucPick = new THREE.Mesh(nucGeo(7, false)); nucPick.visible = false; scene.add(nucPick);
 
   /* terrain */
-  const dark = new THREE.Color().setRGB(0.016, 0.012, 0.075), violet = new THREE.Color().setRGB(0.085, 0.045, 0.27), teal = new THREE.Color().setRGB(0.02, 0.17, 0.24), rose = new THREE.Color().setRGB(0.32, 0.06, 0.17);
-  const paint = (x: number, z: number, c: THREE.Color) => { const h = field(x, z), b = base(x, z), r = Math.hypot(x, z); const k = smoothstep(-1.9, -0.7, h); c.copy(dark).lerp(violet, k).lerp(teal, 0.8 * smoothstep(0.45, 0.8, noise3(x * 0.13 + 3, 3, z * 0.13))).lerp(rose, 0.85 * (1 - smoothstep(9, 15, r + 5 * noise3(x * 0.3, 8, z * 0.3))));
-    c.multiplyScalar(0.55 + 0.45 * (1 - smoothstep(11, 17, r))).multiplyScalar(1 - 0.35 * smoothstep(0.1, 0.9, h - b)); return h; };
-  const ground = new THREE.Mesh(warpGrid(12, 64, q(0.27, 0.17, 0.135), q(24, 32, 40), paint), qmat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.1 }), {
-    key: 'gluon', haze, detail: { tex: plasma, scale: 0.075, normal: 0.5, albedo: 0.7, rough: 0.4 }, sss: [0.3, 0.25, 0.4], rim: { color: [0.1, 0.06, 0.24], power: 2.6 },
-    emit: `{ float fl=.7+.3*sin(uT*.8+vQW.x*.7+vQW.z*.9); float r=length(vQW.xz); float hot=1.-smoothstep(6.,17.,r); vec3 b2; float fine=qTri(tQD,vQW*.23+.4,qN,b2).a; qWN=normalize(qWN+b2*.3);
-      float v=pow(qD.a,1.4)*(1.6+.4*hot)+.5*fine*fine; totalEmissiveRadiance+=mix(vec3(.08,.3,1.),vec3(1.2,.22,.42),hot)*v*fl*(.45+.55*hot)*(.4+1.2*zhNoise(vQW.xz*.22)); }`,
+  const dark = new THREE.Color().setRGB(0.05, 0.012, 0.05), violet = new THREE.Color().setRGB(0.13, 0.045, 0.24), rose = new THREE.Color().setRGB(0.3, 0.05, 0.13);
+  const paint = (x: number, z: number, c: THREE.Color) => { const h = field(x, z), b = base(x, z); c.copy(dark).lerp(violet, smoothstep(-1.9, -0.7, h)).lerp(rose, 0.8 * smoothstep(0.35, 0.7, noise3(x * 0.22 + 3, 3, z * 0.22))); c.multiplyScalar(1 - 0.35 * smoothstep(0.1, 0.9, h - b)); return h; };
+  const ground = new THREE.Mesh(rimmedDisc(() => 33, q(240, 360, 480), q(80, 120, 160), paint, 1.15), qmat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42 }), {
+    key: 'gluon', haze, detail: { tex: plasma, scale: 0.075, normal: 0.5, albedo: 0.7, rough: 0.4 }, sss: [0.42, 0.36, 0.42], fPars: MGSKIN,
+    color: `float qr=length(vQW.xz)+(zhNoise(vQW.xz*.3)-.5)*4.5+(zhNoise(vQW.xz*.9)-.5)*1.6; float qIn=1.-smoothstep(8.5,15.,qr), qEm=(1.-smoothstep(11.,19.,qr)); vec2 qM=qMg(vQW);
+      vec3 qSkin=qMgCol(qM)*mix(vec3(1.),vec3(.6,.22,.24),qEm); diffuseColor.rgb=mix(qSkin,diffuseColor.rgb,qIn);`,
+    normal: 'qWN=normalize(mix(qMgBump(inverseTransformDirection(normal,viewMatrix),vQW),qWN,qIn)); roughnessFactor=mix(.56,roughnessFactor,qIn);',
+    emit: `{ float fl=.8+.2*sin(uT*.8+vQW.x*.7+vQW.z*.9); vec3 b2; float fine=qTri(tQD,vQW*.23+.4,qN,b2).a;
+      float v=pow(qD.a,1.4)*1.9+.5*fine*fine; vec3 hot=mix(vec3(1.3,.4,.06),vec3(.5,.13,.72),qIn); totalEmissiveRadiance+=qMgGlow(qM,qF)*(1.-qIn)+hot*v*fl*(.4+1.2*zhNoise(vQW.xz*.22))*qEm*mix(.9,.6,qIn); }`,
   }));
   ground.receiveShadow = true; scene.add(ground);
-  const groundPick = new THREE.Mesh(warpGrid(12, 16, 0.32, 5, (x, z) => field(x, z))); groundPick.visible = false; scene.add(groundPick);
+  const groundPick = new THREE.Mesh(rimmedDisc(() => 18, 180, 60, (x, z) => field(x, z))); groundPick.visible = false; scene.add(groundPick);
 
   /* flux tubes: twisted gluon cords bridging neighbouring nucleons */
   const b = new Builder(), bp = new Builder(); const emberC = new THREE.Color().setRGB(0.85, 0.34, 0.1), iceC = new THREE.Color().setRGB(0.22, 0.55, 0.85), gold = new THREE.Color().setRGB(0.6, 0.33, 0.1), rosy = new THREE.Color().setRGB(0.42, 0.07, 0.24);
@@ -88,7 +87,7 @@ const build: LevelFactory = (ctx) => {
     b.sweep(curveKnots(pts, Math.ceil(len * q(2.2, 3.4, 5)), (u) => ({ r: R * (1 - 0.8 * u) * (0.9 + 0.2 * noise3(u * len * 1.3, x, 1)), c, a: 0.12 + 0.5 * u })), q(6, 9, 12)); if (Math.hypot(pts[0].x, pts[0].z) < 13) bp.sweep(curveKnots(pts, Math.ceil(len * 1.5), (u) => ({ r: R * (1 - 0.8 * u), c })), 6);
     for (const k of kids) root(k[0], k[1], k[2], len * 0.55, R * (1 - 0.8 * k[3]) * 0.75, depth - 1, c);
   };
-  for (let i = 0; i < 17; i++) { const a = (i / 17) * 6.283 + (rng() - 0.5) * 0.25, r = 10.2 + rng() * 2; root(Math.cos(a) * r, Math.sin(a) * r, a + (rng() - 0.5) * 0.7, 9 + rng() * 9, 0.22 + rng() * 0.22, 2, i % 3 === 0 ? gold : i % 3 === 1 ? iceC : rosy); }
+  for (let i = 0; i < 17; i++) { const a = (i / 17) * 6.283 + (rng() - 0.5) * 0.25, r = 9.4 + rng() * 1.6; root(Math.cos(a) * r, Math.sin(a) * r, a + (rng() - 0.5) * 0.7, 4.5 + rng() * 4, 0.22 + rng() * 0.22, 2, i % 3 === 0 ? gold : i % 3 === 1 ? iceC : rosy); }
   const cordMat = qmat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.32 }), { key: 'cord', haze, sss: [1, 1, 1], detail: { tex: plasma, scale: 0.7, normal: 0.25, albedo: 0.4, rough: 0.2 },
     vPars: 'attribute vec4 aAux; varying float vA;', vMain: 'vA=aAux.x;', fPars: 'varying float vA;',
     emit: 'totalEmissiveRadiance+=diffuseColor.rgb*(.1+vA*vA*1.5+.6*pow(qF,2.)*(.8+.2*sin(uT*2.+vQW.x*3.+vQW.y*4.)));' });
@@ -98,7 +97,7 @@ const build: LevelFactory = (ctx) => {
   /* pion beads: short-lived quark pairs, body-sized clutter in the crevices */
   const beads: { p: THREE.Vector3; r: number; c: THREE.Color }[] = []; const pal = [[0.8, 0.77, 0.7], [0.75, 0.48, 0.14], [0.1, 0.42, 0.4], [0.5, 0.12, 0.3], [0.1, 0.13, 0.4]];
   const inside = (x: number, z: number, pad: number) => ns.some((n) => Math.hypot(x - n.p.x, z - n.p.z) < n.r * 0.86 + pad);
-  for (let t = 0; t < 4000 && beads.length < 64; t++) { const a = rng() * 6.283, r = beads.length < 40 ? Math.sqrt(rng()) * 11.5 : 12 + rng() * 14; const x = Math.cos(a) * r, z = Math.sin(a) * r, R = 0.24 + rng() ** 2 * 0.62; const ci = Math.floor(rng() * 5);
+  for (let t = 0; t < 4000 && beads.length < 64; t++) { const a = rng() * 6.283, r = beads.length < 40 ? Math.sqrt(rng()) * 11.5 : 12 + rng() * 6; const x = Math.cos(a) * r, z = Math.sin(a) * r, R = 0.24 + rng() ** 2 * 0.62; const ci = Math.floor(rng() * 5);
     if (inside(x, z, R * 0.3) || beads.some((o) => Math.hypot(o.p.x - x, o.p.z - z) < (o.r + R) * 0.9)) continue; const p = new THREE.Vector3(x, field(x, z) + R * 0.45, z); beads.push({ p, r: R, c: new THREE.Color().setRGB(pal[ci][0], pal[ci][1], pal[ci][2]) });
     const a2 = rng() * 6.283, R2 = R * 0.78, x2 = x + Math.cos(a2) * R * 1.35, z2 = z + Math.sin(a2) * R * 1.35; const cj = (ci + 1 + Math.floor(rng() * 4)) % 5; if (!inside(x2, z2, 0)) beads.push({ p: new THREE.Vector3(x2, field(x2, z2) + R2 * 0.55, z2), r: R2, c: new THREE.Color().setRGB(pal[cj][0], pal[cj][1], pal[cj][2]) }); }
   const mkBeads = (d: number, mat: THREE.Material) => { const im = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, d), mat, beads.length); const o = new THREE.Object3D(); beads.forEach((e, i) => { o.position.copy(e.p); o.scale.setScalar(e.r); o.updateMatrix(); im.setMatrixAt(i, o.matrix); im.setColorAt(i, e.c); }); im.computeBoundingSphere(); return im; };
@@ -107,11 +106,10 @@ const build: LevelFactory = (ctx) => {
 
   const r2 = mulberry32(1010); const halos: { p: THREE.Vector3; r: number; c: V3; a: number; seed: number }[] = [];
   for (const n of ns) if (r2() < q(0.4, 0.75, 0.75)) halos.push({ p: n.p.clone(), r: n.r * 1.75, c: n.proton ? [0.8, 0.26, 0.1] : [0.15, 0.4, 0.85], a: 0.34, seed: n.seed });
-  for (let i = 0; i < q(6, 12, 18); i++) { const a = r2() * 6.283, r = 15 + r2() * 22; halos.push({ p: new THREE.Vector3(Math.cos(a) * r, 2 + r2() * 6, Math.sin(a) * r), r: 6 + r2() * 8, c: r2() > 0.35 ? [0.26, 0.16, 0.7] : [0.6, 0.18, 0.2], a: 0.15, seed: r2() }); }
-  scene.add(haloMesh(halos, time, haze, -0.5)); scene.add(motes(q(200, 500, 900), r2, time, [36, 12, 36], -1, [1.1, 0.8, 0.95], 0.05));
+  scene.add(haloMesh(halos, time, haze, -0.5)); scene.add(motes(q(120, 260, 420), r2, time, [22, 7, 22], -1, [1.1, 0.8, 0.95], 0.05));
 
   const heightAt = softHeight((x, z) => { let h = field(x, z); for (const n of ns) { const d = n.r * n.r - (x - n.p.x) ** 2 - (z - n.p.z) ** 2; if (d > 0) h = Math.max(h, n.p.y + Math.sqrt(d)); } return h; });
   return { scene, anchor: null, heightAt, sun, pickables: [nucPick, groundPick, cordPick, beadPick], pitch: 46,
-    look: { saturation: 1.05, contrast: 1.05 }, update: (f) => { time.value = f.time; } };
+    cutout: true, rim: { inner: 21, outer: 25 }, look: { contrast: 1.04 }, update: (f) => { time.value = f.time; } };
 };
 export default build;

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { extend, mulberry32, runQuad } from '../../engine/kit';
+import { extend, makeEnv, makeSun, mulberry32, runQuad } from '../../engine/kit';
 import { NOISE } from '../../engine/glsl';
 
 /** Molecular surfacing toolkit shared by the chloroplast (6) and membrane (7) levels. */
@@ -84,7 +84,7 @@ export function molecularSurface(lobes: Lobe[], o: SurfaceOpts): THREE.BufferGeo
 }
 
 /* ---------- top-down lobe baking ---------- */
-export interface LobeMaps { /** sqrt albedo, a = roughness */ map: THREE.Texture; /** xy normal, b height, a cavity */ nrm: THREE.Texture }
+export interface LobeMaps { /** sqrt albedo, a = roughness */ map: THREE.Texture; /** xy normal, b height, a cavity */ nrm: THREE.Texture; size?: number }
 /**
  * Renders packed domes from straight above into albedo and normal maps: x,z in [-half,half] map to uv 0..1.
  * `ground` is GLSL `vec4 ground(vec2 p, out float h)` giving rgb albedo + roughness and height between lobes.
@@ -127,7 +127,7 @@ export function bakeLobes(renderer: THREE.WebGLRenderer, o: { size: number; half
   const map = post('vec4 c=textureLod(tA,vUv,0.); gl_FragColor=vec4(c.rgb*sqrt(cav()),c.a);');
   const nrm = post(`float e=${px}; float x=H(vUv+vec2(e,0))-H(vUv-vec2(e,0)),y=H(vUv+vec2(0,e))-H(vUv-vec2(0,e)); vec3 n=normalize(vec3(-vec2(x,y)*${str}/(2.*${world}),1.)); gl_FragColor=vec4(n.xy*.5+.5,clamp(H(vUv)/${H},0.,1.),cav());`);
   A.dispose(); Ht.dispose(); g.dispose(); dome.dispose(); bg.dispose(); back.geometry.dispose();
-  return { map, nrm };
+  return { map, nrm, size: o.size };
 }
 /** Standard material reading bakeLobes output through mesh uvs. */
 export function lobeMaterial(m: LobeMaps, p: THREE.MeshStandardMaterialParameters = {}, normal = 1, sss = 0.25, trans?: { dir: THREE.Vector3; amount: number }): THREE.MeshStandardMaterial {
@@ -137,7 +137,7 @@ export function lobeMaterial(m: LobeMaps, p: THREE.MeshStandardMaterialParameter
     if (trans) { s.uniforms.uSun = { value: trans.dir.clone().normalize() }; s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 uSun;'); }
     s.fragmentShader = s.fragmentShader
       .replace('#include <map_fragment>', 'vec4 zhT=texture2D(map,vMapUv); diffuseColor.rgb*=zhT.rgb*zhT.rgb;')
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor=roughness*zhT.a;')
+      .replace('#include <roughnessmap_fragment>', `vec2 zhF=fwidth(vMapUv)*${(m.size ?? 1024).toFixed(1)}; float roughnessFactor=roughness*zhT.a; roughnessFactor=min(1.,roughnessFactor+.4*smoothstep(.8,7.,max(zhF.x,zhF.y))); // bumps too small to see still scatter light`)
       .replace('#include <normal_fragment_maps>', 'vec2 zhN=(texture2D(normalMap,vNormalMapUv).xy*2.-1.)*normalScale; normal=normalize(tbn*vec3(zhN,sqrt(max(.05,1.-dot(zhN,zhN)))));')
       .replace('#include <opaque_fragment>', `outgoingLight+=diffuseColor.rgb*pow(1.-saturate(dot(normal,normalize(vViewPosition))),3.)*${sss.toFixed(3)};${trans ? ` { vec3 zL=normalize((viewMatrix*vec4(uSun,0.)).xyz); outgoingLight+=diffuseColor.rgb*vec3(1.25,1.3,.45)*${trans.amount.toFixed(2)}*(saturate(-dot(normal,zL))*.7+pow(saturate(dot(-normalize(vViewPosition),-zL)*-1.),2.)*.0+pow(saturate(dot(normalize(vViewPosition),-zL)),3.)*.5); }` : ''}\n#include <opaque_fragment>`);
   });
@@ -197,7 +197,8 @@ export function beads(lobes: Lobe[], o: { rough?: number; sss?: number; msaa?: b
   lobes.forEach((l, i) => { P[i * 4] = l.x; P[i * 4 + 1] = l.y; P[i * 4 + 2] = l.z; P[i * 4 + 3] = l.r; C[i * 3] = l.c.r; C[i * 3 + 1] = l.c.g; C[i * 3 + 2] = l.c.b; });
   g.setAttribute('iP', new THREE.InstancedBufferAttribute(P, 4)); g.setAttribute('iC', new THREE.InstancedBufferAttribute(C, 3)); g.instanceCount = lobes.length;
   const m = new THREE.MeshStandardMaterial({ roughness: o.rough ?? 0.35 });
-  if (o.msaa) m.alphaToCoverage = true;
+  // Edge alpha only steers coverage; the stored alpha stays that of a solid surface.
+  if (o.msaa) { m.alphaToCoverage = true; m.blending = THREE.CustomBlending; m.blendSrc = THREE.OneFactor; m.blendDst = THREE.ZeroFactor; m.blendEquationAlpha = THREE.MaxEquation; }
   const a2c = !!o.msaa, bias = (o.bias ?? 0.55).toFixed(3), sh = (o.shade ?? 0.5).toFixed(3);
   extend(m, `bead${a2c}${bias}${!!o.drift}${o.sss}${sh}${!!o.lumps}`, (s) => {
     if (o.lumps) s.uniforms.tLump = { value: o.lumps.nrm };
@@ -230,4 +231,13 @@ export function tube(curve: THREE.Curve<THREE.Vector3>, seg: number, sides: numb
   for (let i = 0; i <= seg; i++) { const t = i / seg; curve.getPointAt(t, p); for (let j = 0; j < sides; j++) { const a = (j / sides) * Math.PI * 2, r = rad(t, a), u = Math.cos(a) * r, v = Math.sin(a) * r, N = fr.normals[i], B = fr.binormals[i]; pos.push(p.x + N.x * u + B.x * v, p.y + N.y * u + B.y * v, p.z + N.z * u + B.z * v); col?.(t, a, c); c3.push(c.r, c.g, c.b);
     if (i < seg) { const q = i * sides + j, w = i * sides + ((j + 1) % sides); idx.push(q, w, q + sides, w, w + sides, q + sides); } } }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(c3, 3)); g.setIndex(idx); g.computeVertexNormals(); return g;
+}
+
+/** Light shared by the chloroplast and its membrane, from the same side as in the cells around them. */
+export function organelleLight(renderer: THREE.WebGLRenderer, scene: THREE.Scene, shadow: number, extent: number): THREE.DirectionalLight {
+  scene.environment = makeEnv(renderer, { top: 0xe6ffe0, horizon: 0x8cc088, bottom: 0x2f5a34, intensity: 0.34, lights: [
+    { dir: [-0.72, 0.86, 0.44], color: 0xfff2d4, size: 0.3, intensity: 1.8 }, { dir: [0.7, 0.45, -0.6], color: 0x9fdcff, size: 0.45, intensity: 0.7 }] });
+  const sun = makeSun([-0.72, 0.86, 0.44], 0xffecc8, 5.2, shadow, extent); scene.add(sun);
+  const fill = new THREE.DirectionalLight(0x9fe0d0, 0.5); fill.position.set(7, 5, -5); scene.add(fill);
+  return sun;
 }

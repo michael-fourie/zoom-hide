@@ -109,12 +109,13 @@ export function densitySurface(atoms: Atom[], bonds: Bond[], cell: number, k: nu
     const i = at(x, y, z), s0 = F[i] > 1;
     for (let ax = 0; ax < 3; ax++) { if (s0 === F[i + S[ax]] > 1) continue; const u = S[(ax + 1) % 3], v = S[(ax + 2) % 3]; const a = id[i], b = id[i - u], c = id[i - u - v], d = id[i - v]; if (a < 0 || b < 0 || c < 0 || d < 0) continue; if (s0) idx.push(a, b, c, a, c, d); else idx.push(a, c, b, a, d, c); }
   }
+  const far2 = prims.map((p) => (p.a.distanceTo(p.b) + p.r + Math.max(1.5, reach)) ** 2);
   const n = pos.length / 3; const nor = new Float32Array(n * 3), col = new Float32Array(n * 3), aux = new Float32Array(n * 4); const P = new Float32Array(pos);
   for (let i = 0; i < n; i++) for (let pass = 0; pass < 2; pass++) {
     const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2]; let W = 0, gx = 0, gy = 0, gz = 0, cr = 0, cg = 0, cb = 0, cw = 1e-9, gl = 0, ph = 0, near = 9;
-    for (const p of prims) {
+    for (let pi = 0; pi < prims.length; pi++) { const p = prims[pi];
       const dx = p.b.x - p.a.x, dy = p.b.y - p.a.y, dz = p.b.z - p.a.z, L = dx * dx + dy * dy + dz * dz; let qx = x - p.a.x, qy = y - p.a.y, qz = z - p.a.z;
-      if (qx * qx + qz * qz > 60 + L) continue;
+      if (qx * qx + qy * qy + qz * qz > far2[pi]) continue;
       const t = L > 0 ? Math.min(1, Math.max(0, (qx * dx + qy * dy + qz * dz) / L)) : 0; qx -= dx * t; qy -= dy * t; qz -= dz * t; const l = Math.hypot(qx, qy, qz) + 1e-6, d = l - p.r;
       if (p.atom) { ph += Math.exp(-(l * l) / (p.r * p.r * 1.6)); near = Math.min(near, l / p.r); }
       if (d < reach) { const w = Math.exp(-d / k); W += w; gx += (w * qx) / l; gy += (w * qy) / l; gz += (w * qz) / l; }
@@ -135,4 +136,30 @@ export function sphereMesh(detail: number): { p: Float32Array; idx: number[] } {
   const g = new THREE.IcosahedronGeometry(1, detail), a = g.attributes.position.array as Float32Array; const map = new Map<string, number>(); const p: number[] = [], idx: number[] = [];
   for (let i = 0; i < a.length; i += 3) { const key = `${Math.round(a[i] * 1e4)},${Math.round(a[i + 1] * 1e4)},${Math.round(a[i + 2] * 1e4)}`; let k = map.get(key); if (k === undefined) { k = p.length / 3; map.set(key, k); p.push(a[i], a[i + 1], a[i + 2]); } idx.push(k); }
   g.dispose(); return { p: new Float32Array(p), idx };
+}
+
+/** The part of a unit sphere the game's fixed camera (and its lamp) can see. */
+export function viewCap(detail: number): THREE.BufferGeometry {
+  const g = new THREE.IcosahedronGeometry(1, detail), a = g.attributes.position.array as Float32Array, out: number[] = []; const v = [0.2818, 0.809, 0.5158];
+  for (let i = 0; i < a.length; i += 9) { const d = (a[i] + a[i + 3] + a[i + 6]) * v[0] + (a[i + 1] + a[i + 4] + a[i + 7]) * v[1] + (a[i + 2] + a[i + 5] + a[i + 8]) * v[2]; if (d > -1.35) for (let k = 0; k < 9; k++) out.push(a[i + k]); }
+  g.dispose(); const o = new THREE.BufferGeometry(), f = new Float32Array(out); o.setAttribute('position', new THREE.BufferAttribute(f, 3)); o.setAttribute('normal', new THREE.BufferAttribute(f, 3)); o.computeBoundingSphere(); return o;
+}
+export interface Ball { p: THREE.Vector3; r: number; c: THREE.Color }
+/** Exact, cheap raycasting against a heap of spheres. */
+export class BallPick extends THREE.Object3D {
+  constructor(private balls: Ball[]) { super(); this.visible = false; }
+  override raycast(rc: THREE.Raycaster, hits: THREE.Intersection[]) {
+    const o = rc.ray.origin, d = rc.ray.direction; let best = Infinity, b: Ball | null = null;
+    for (const s of this.balls) { const x = o.x - s.p.x, y = o.y - s.p.y, z = o.z - s.p.z, k = x * d.x + y * d.y + z * d.z, q = k * k - (x * x + y * y + z * z - s.r * s.r); if (q < 0) continue; const t = -k - Math.sqrt(q); if (t > rc.near && t < rc.far && t < best) { best = t; b = s; } }
+    if (!b) return; const point = rc.ray.at(best, new THREE.Vector3()); hits.push({ distance: best, point, object: this, face: { a: 0, b: 0, c: 0, materialIndex: 0, normal: point.clone().sub(b.p).divideScalar(b.r) } });
+  }
+}
+/** Disc of rings and spokes out to a wandering edge radius; y = fn(x,z). `pow` > 1 crowds rings towards the middle. */
+export function rimmedDisc(edge: (a: number) => number, spokes: number, rings: number, fn: (x: number, z: number, c: THREE.Color) => number, pow = 1, down = 0): THREE.BufferGeometry {
+  const pos: number[] = [], col: number[] = [], idx: number[] = [], c = new THREE.Color(), w = spokes + 1, n = rings + (down ? 1 : 0);
+  for (let i = 0; i <= n; i++) for (let j = 0; j <= spokes; j++) { const a = ((j % spokes) / spokes) * Math.PI * 2, r = edge(a) * Math.min(1, i / rings) ** pow, x = Math.cos(a) * r, z = Math.sin(a) * r; pos.push(x, fn(x, z, c) - (i > rings ? down : 0), z); col.push(c.r, c.g, c.b); }
+  for (let i = 0; i < n; i++) for (let j = 0; j < spokes; j++) { const a = i * w + j; idx.push(a, a + 1, a + w, a + 1, a + w + 1, a + w); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(idx); g.computeVertexNormals();
+  const N = g.attributes.normal; for (let i = 0; i <= n; i++) { const a = i * w, b = a + spokes, x = N.getX(a) + N.getX(b), y = N.getY(a) + N.getY(b), z = N.getZ(a) + N.getZ(b), l = Math.hypot(x, y, z) || 1; N.setXYZ(a, x / l, y / l, z / l); N.setXYZ(b, x / l, y / l, z / l); }
+  for (let j = 0; j <= spokes; j++) N.setXYZ(j, 0, 1, 0); return g;
 }

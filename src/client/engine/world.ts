@@ -107,7 +107,7 @@ export class World {
     out.set(...(A.map((v, i) => clamp(v / B[i], 0.3, 3)) as [number, number, number]));
   }
   private layer(k: number, cam: THREE.PerspectiveCamera, dist: number, live: number, impostor: Impostor | null) {
-    const lv = this.levels[k]!; return { look: this.looks[k], cam, dist, live, impostor, rim: lv.rim ?? DEFAULT_RIM, cutout: !!lv.cutout, gain: this.gains[k] };
+    const lv = this.levels[k]!; return { look: this.looks[k], cam, dist, live, impostor, rim: lv.rim ?? DEFAULT_RIM, cutout: !!lv.cutout, gain: this.gains[k], y: this.rig.axis(k).y };
   }
   private intoChild(from: THREE.PerspectiveCamera, anchor: THREE.Vector3, to: THREE.PerspectiveCamera, dist: number) { to.position.copy(from.position).sub(anchor).multiplyScalar(RATIO); to.quaternion.copy(from.quaternion); to.near = dist * 0.03; to.far = dist * 6 + 120; to.updateProjectionMatrix(); to.updateMatrixWorld(true); }
   /** Call after moving anything that casts shadows on a level. */
@@ -162,7 +162,7 @@ export class World {
     if (base !== undefined) (lv.scene.fog as THREE.FogExp2).density = base * Math.min(1, BASE_DIST / d);
     if (lv.sun && !lv.dynamicShadows && this.shadowDirty.delete(i)) lv.sun.shadow.needsUpdate = true;
     lv.update?.({ time: this.time, dt, camera: cam, localZoom: -Math.log(d / BASE_DIST) / Math.log(RATIO), unitsPerPixel: (2 * d * Math.tan((cam.fov * Math.PI) / 360)) / rt.height });
-    const r = this.renderer; r.setRenderTarget(rt); r.render(lv.scene, cam); r.setRenderTarget(null);
+    const r = this.renderer; r.setClearColor(0x000000, lv.cutout ? 0 : 1); r.setRenderTarget(rt); r.render(lv.scene, cam); r.setRenderTarget(null);
   }
 
   /** Level currently interacted with, and the camera that sees it. */
@@ -190,7 +190,7 @@ export class World {
   pick(px: number, py: number, extra: THREE.Object3D[] = [], sceneryToo = true): Pick | null {
     const at = this.ndc(px, py), n = this.rig.n;
     if (this.rig.lock) return this.cast(this.rig.lock.level, at, extra, sceneryToo);
-    const inside = (p: Pick | null, l: number) => { const r = this.levels[l]?.rim ?? DEFAULT_RIM; return p && Math.hypot(p.point.x, p.point.z) < (r.inner + r.outer) / 2 ? p : null; };
+    const inside = (p: Pick | null, l: number) => { const r = this.levels[l]?.rim ?? DEFAULT_RIM; return p && Math.hypot(p.point.x, this.levels[l]?.cutout ? p.point.y : 0, p.point.z) < (r.inner + r.outer) / 2 ? p : null; };
     const inner = n + 1 < LEVEL_COUNT ? inside(this.cast(n + 1, at, extra, sceneryToo), n + 1) : null;
     const raw = this.cast(n, at, extra, sceneryToo), mid = n > 0 && this.levels[n - 1] ? inside(raw, n) : raw; if (!inner) return mid ?? (n > 0 ? this.cast(n - 1, at, extra, sceneryToo) : null);
     // Something of the larger scale standing in front of the plate wins.

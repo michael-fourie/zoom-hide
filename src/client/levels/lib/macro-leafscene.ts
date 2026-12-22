@@ -13,9 +13,9 @@ export const LADYBIRD: V3 = [-1.7, -2.75, 2.5];
 const nrm = (x: number, z: number, e = 0.25) => new THREE.Vector3(leafH(x - e, z) - leafH(x + e, z), 2 * e, leafH(x, z - e) - leafH(x, z + e)).normalize();
 const at = (x: number, z: number, lift = 0) => new THREE.Vector3(x, leafH(x, z) + lift, z);
 
-/** The leaf and everything living on it. detail 1 = level 3, small values = the same leaf seen from level 2. */
-export function buildLeaf(ctx: BuildCtx, grain: THREE.Texture, detail: number, tex: number, frame: { off: THREE.Vector3; scale: number }) {
-  const rng = mulberry32(0x1eaf); const k = detail; const sun = new THREE.Vector3(...SUN); const root = new THREE.Group(); const D = (x: number) => Math.max(0.3, Math.sqrt(k)) * x;
+/** The leaf and everything living on it. */
+export function buildLeaf(ctx: BuildCtx, grain: THREE.Texture, tex: number) {
+  const rng = mulberry32(0x1eaf); const k = 1; const sun = new THREE.Vector3(...SUN); const root = new THREE.Group(); const D = (x: number) => Math.max(0.3, Math.sqrt(k)) * x;
   // --- dew: landmarks first, then filler
   const taken: [number, number, number][] = [[LEAF_ANCHOR.x, LEAF_ANCHOR.z, 1.35], [LADYBIRD[0], LADYBIRD[1], 1.45], [5.7, 3.0, 0.7], [-6.2, -3.2, 2.2], [-5.3, 1.35, 1.3], [-4.7, 4.1, 0.9]]; for (let i = 0; i <= 14; i++) { const t = i / 14; taken.push([1.3 + 6.9 * t, -5.75 + 3.9 * t - 0.35 * Math.sin(t * 3), 0.2]); }
   const free = (x: number, z: number, r: number) => onBlade(x, z, r * 0.9) && taken.every(([a, b, c]) => Math.hypot(a - x, b - z) > c + r * 1.04);
@@ -25,10 +25,10 @@ export function buildLeaf(ctx: BuildCtx, grain: THREE.Texture, detail: number, t
   for (let i = 0; i < 160 && big.length < 46; i++) { const x = rng() * 18 - 9, z = rng() * 13 - 6.5; add(x, z, 0.12 + 0.22 * rng() ** 2); }
   const small: THREE.Vector4[] = []; const r2 = mulberry32(0xdeb);
   for (let i = 0; i < 2600 && small.length < ctx.q(240, 420, 520) * Math.max(0.2, k); i++) { const x = r2() * 19 - 9.5, z = r2() * 14 - 7, r = 0.022 + 0.09 * r2() ** 3; if (fbm3(x * 0.6, 8, z * 0.6, 3) < 0.36 + 0.14 * r2()) continue; if (free(x, z, r)) { small.push(new THREE.Vector4(x, z, r, r2())); if (r > 0.05) taken.push([x, z, r]); } }
-  const maps: LeafMaps = bakeLeaf(ctx.renderer, tex, big, sun, k >= 0.4 ? ctx.q(512, 1024, 1024) : 0);
+  const maps: LeafMaps = bakeLeaf(ctx.renderer, tex, big, sun, 512, ctx.q(768, 1024, 1536));
   // --- blade
   const blade = new THREE.Mesh(bladeGeometry(Math.round(D(ctx.q(180, 300, 400))), Math.round(D(ctx.q(30, 54, 70)))), leafMaterial(maps, 'green')); blade.castShadow = blade.receiveShadow = true; root.add(blade);
-  const uv = new THREE.Vector4(LEAF_UV.x / frame.scale, LEAF_UV.y / frame.scale, LEAF_UV.z - frame.off.x * LEAF_UV.x / frame.scale, LEAF_UV.w - frame.off.z * LEAF_UV.y / frame.scale);
+  const uv = LEAF_UV;
   const wet = dropMaterial({ sun, map: maps.color, uv, key: 'leaf' });
   const place = (d: THREE.Vector4) => standing(at(d.x, d.y, -0.02 * d.z), nrm(d.x, d.y, Math.max(0.12, d.z * 0.6)), d.w * 6.28, new THREE.Vector3(d.z * (1 + 0.1 * Math.sin(d.w * 40)), d.z * (0.95 - 0.12 * Math.min(1, d.z)), d.z));
   const s = D(1); const drops = instances(dropGeometry(Math.round(ctx.q(18, 30, 36) * Math.max(0.42, s)), Math.round(ctx.q(11, 17, 20) * Math.max(0.42, s))), wet, big.map(place)); const mist = instances(dropGeometry(ctx.q(8, 10, 12), ctx.q(4, 5, 6)), wet, small.map(place)); root.add(drops, mist);
@@ -63,7 +63,6 @@ export function buildLeaf(ctx: BuildCtx, grain: THREE.Texture, detail: number, t
   if (k > 0.4) for (let i = 0; i < 1200 && dust.length < ctx.q(120, 260, 360); i++) { const x = r5() * 19 - 9.5, z = r5() * 14 - 7, q = 0.014 + 0.018 * r5(), t = r5(); if (fbm3(x * 0.5, 2, z * 0.5, 3) < 0.44 || !free(x, z, q) || (Math.hypot(x - LEAF_ANCHOR.x, z - LEAF_ANCHOR.z) < 0.4)) continue; dust.push(standing(at(x, z), nrm(x, z), t * 6, q)); dc.push(new THREE.Color().setRGB(0.8, 0.5 + 0.15 * t, 0.08)); }
   if (dust.length) root.add(instances(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshStandardMaterial({ roughness: 0.7 }), dust, dc));
   const pm = new THREE.MeshBasicMaterial(); const hide = (o: THREE.Object3D) => { o.visible = false; root.add(o); return o; };
-  const proxies = k < 0.4 ? [] : [hide(instances(dropGeometry(12, 8), pm, big.map(place))), hide(instances(new THREE.SphereGeometry(1, 7, 5).scale(0.155, 0.26, 0.155).translate(0, 0.24, 0), pm, eggs)), hide(instances(aphidGeometry(0.5), pm, bugs))];
-  root.position.copy(frame.off); root.scale.setScalar(frame.scale);
+  const proxies = [hide(instances(dropGeometry(12, 8), pm, big.map(place))), hide(instances(new THREE.SphereGeometry(1, 7, 5).scale(0.155, 0.26, 0.155).translate(0, 0.24, 0), pm, eggs)), hide(instances(aphidGeometry(0.5), pm, bugs))];
   return { root, soft: sm, lady: lb, proxies };
 }

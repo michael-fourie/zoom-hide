@@ -6,38 +6,47 @@ export const ANCHOR6: [number, number] = [-1.9, 1.3];
 export const PITCH = 0.205, DISC_T = 0.168;
 /** Arc length mapped by the baked membrane plan: uv 0..1 spans +-MAP_HALF. */
 export const MAP_HALF = 2.4;
+/** Radius of the granum whose top disc carries level 7, and of its flat crown. */
+export const HERO_R = 2.5;
+
+/** The opened chloroplast is a lens: semi-axes and heading match level 5's hero lens (1.12 x 0.86, yaw 0.5). */
+export const LENS = { a: 23, b: 17.8, yaw: 0.5, lip: 2.5 };
+const LC = Math.cos(LENS.yaw), LS = Math.sin(LENS.yaw);
+/** 0 in the middle, 1 on the outer envelope. */
+export const lensE = (x: number, z: number) => Math.hypot((x * LC - z * LS) / LENS.a, (x * LS + z * LC) / LENS.b);
+export const lensPoint = (a: number, e: number): [number, number] => { const u = Math.cos(a) * LENS.a * e, v = Math.sin(a) * LENS.b * e; return [u * LC + v * LS, -u * LS + v * LC]; };
+/** Where the floor stops and the envelope wall takes over. */
+export const WALL_E = 0.9;
 
 export interface Granum { x: number; z: number; r: number; n: number; tilt: number; dir: number; seed: number; lean: number; base: number }
 export interface Disc { c: THREE.Vector3; q: THREE.Quaternion; r: number; seed: number; top: boolean; bottom: boolean; shade: number }
 
 export function floorHeight(x: number, z: number): number {
-  const r = Math.hypot(x, z);
   const hills = (fbm3(x * 0.22 + 5, 2.2, z * 0.22, 3) - 0.44) * 1.7 + (noise3(x * 0.9, 7, z * 0.9) - 0.5) * 0.22;
-  const bowl = 26 * smoothstep(15, 58, r) ** 1.25;
-  return hills * (1 - 0.5 * smoothstep(20, 34, r)) + bowl;
+  return hills * (1 - smoothstep(0.7, WALL_E, lensE(x, z)));
 }
 
 export function granaPlan(): Granum[] {
   const r = mulberry32(0x6a11), out: Granum[] = [];
   const put = (x: number, z: number, rad: number, n: number, tilt: number, dir: number, lean = 0) => out.push({ x, z, r: rad, n, tilt, dir, seed: Math.floor(r() * 1e6), lean, base: Math.min(...[0, 1, 2, 3, 4, 5].map((k) => floorHeight(x + Math.cos(k * 1.047) * rad * 0.9, z + Math.sin(k * 1.047) * rad * 0.9)), floorHeight(x, z)) - 0.05 });
-  put(ANCHOR6[0], ANCHOR6[1], 2.02, 9, 0, 0);
+  put(ANCHOR6[0], ANCHOR6[1], HERO_R, 9, 0, 0);
   // Landmarks: [x, z, radius, discs, tilt, heading, lean]
   for (const g of [
     [2.6, 3.7, 1.45, 14, 0.1, 0.6, 0.15], [4.6, -0.6, 1.65, 7, 0.07, 2.2, 0], [0.9, -3.4, 1.3, 18, 0.13, 3.6, 0.1], [-4.7, -2.2, 1.55, 12, 0.12, 4.4, 0.2],
-    [-6.6, 2.2, 1.35, 20, 0.09, 1.2, 0.1], [-3.9, 5.9, 1.6, 8, 0.2, 2.6, 0.3], [0.6, 7.6, 1.35, 22, 0.08, 5.2, 0.05], [6.6, 3.4, 1.3, 23, 0.1, 5.9, 0.1],
+    [-6.6, 2.2, 1.35, 11, 0.09, 1.2, 0.1], [-3.9, 5.9, 1.6, 8, 0.2, 2.6, 0.3], [0.6, 7.6, 1.35, 22, 0.08, 5.2, 0.05], [6.6, 3.4, 1.3, 23, 0.1, 5.9, 0.1],
     [7.7, -3.2, 1.55, 11, 0.16, 0.8, 0.2], [4.0, -5.9, 1.45, 21, 0.07, 1.9, 0.12], [-1.8, -7.3, 1.6, 10, 0.24, 4.9, 0.35], [-7.6, -5.2, 1.4, 24, 0.06, 0.2, 0.05],
-    [-8.6, -1.1, 1.1, 6, 0.1, 3, 0], [4.6, 7.8, 1.4, 9, 0.3, 0.4, 0.5], [-7.4, 7.2, 1.45, 16, 0.12, 2.2, 0.1], [8.9, 0.2, 1.0, 5, 0.05, 1, 0], [-4.9, -8.6, 1.2, 15, 0.1, 5, 0.1], [1.9, 0.6, 0.95, 4, 0.05, 2, 0],
+    [-8.6, -1.1, 1.1, 6, 0.1, 3, 0], [4.6, 7.8, 1.4, 9, 0.3, 0.4, 0.5], [-7.4, 7.2, 1.45, 16, 0.12, 2.2, 0.1], [8.9, 0.2, 1.0, 5, 0.05, 1, 0], [-4.9, -8.6, 1.2, 15, 0.1, 5, 0.1], [2.2, 0.7, 0.95, 4, 0.05, 2, 0],
   ] as const) put(g[0], g[1], g[2], g[3], g[4], g[5], g[6]);
-  for (let i = 0; i < 900 && out.length < 125; i++) {
-    const a = r() * 6.2832, q = 10.8 + 17 * r() ** 1.25, x = Math.cos(a) * q, z = Math.sin(a) * q, rad = 1 + r() * 0.8;
+  for (let i = 0; i < 1500 && out.length < 125; i++) {
+    const [x, z] = lensPoint(r() * 6.2832, Math.sqrt(0.2 + 0.56 * r())), q = Math.hypot(x, z), rad = 0.95 + r() * 0.75; if (q < 10.2 || lensE(x, z) + rad / LENS.b > 0.925) continue;
     if (out.some((g) => Math.hypot(g.x - x, g.z - z) < (g.r + rad) * 0.98)) continue;
-    const max = q < 21 ? 11 : 17; put(x, z, rad, 4 + Math.floor(r() ** 1.3 * max), r() * 0.2, r() * 6.28, r() * 0.25);
+    put(x, z, rad, 4 + Math.floor(r() ** 1.3 * 12), r() * 0.2, r() * 6.28, r() * 0.25);
   }
   return out;
 }
 
 export function discsOf(g: Granum): Disc[] {
-  const r = mulberry32(g.seed + 11), out: Disc[] = [], anchor = g.tilt === 0 && g.r > 2;
+  const r = mulberry32(g.seed + 11), out: Disc[] = [], anchor = g.tilt === 0 && g.r === HERO_R;
   const axis = new THREE.Vector3(Math.cos(g.dir), 0, Math.sin(g.dir)), p = new THREE.Vector3(g.x, g.base, g.z), q = new THREE.Quaternion(), up = new THREE.Vector3();
   let ox = 0, oz = 0;
   for (let i = 0; i < g.n; i++) {
@@ -55,10 +64,10 @@ export function discsOf(g: Granum): Disc[] {
 /** Outline wobble: discs are round, never circles. */
 export const outline = (d: Disc, a: number) => d.r * (1 + 0.075 * (noise3(Math.cos(a) * 1.15 + d.seed * 0.37, Math.sin(a) * 1.15, d.seed * 0.11) - 0.5) * 2 + 0.022 * (noise3(Math.cos(a) * 3.6, Math.sin(a) * 3.6 + d.seed, 3) - 0.5) * 2);
 
-export interface DiscGeoOpts { seg: number; rim: number; /** Rings across the flat top; 0 = hidden discs keep only the rim. */ top: number; color?: boolean }
+export interface DiscGeoOpts { seg: number; rim: number; /** Rings across the flat top; 0 = hidden discs keep only the rim. */ top: number; /** Half extent covered by uv 0..1. */ half?: number }
 /** Appends rounded coin shapes. Rings run from the crown over the swollen rim to the underside. */
 export function buildDiscs(discs: Disc[], o: DiscGeoOpts): THREE.BufferGeometry {
-  const pos: number[] = [], nor: number[] = [], uv: number[] = [], col: number[] = [], idx: number[] = [], v = new THREE.Vector3(), n = new THREE.Vector3(), h = DISC_T / 2;
+  const pos: number[] = [], nor: number[] = [], uv: number[] = [], col: number[] = [], idx: number[] = [], v = new THREE.Vector3(), n = new THREE.Vector3(), h = DISC_T / 2, half = o.half ?? MAP_HALF;
   for (const d of discs) {
     // profile: [radial offset from rim, y, nr, ny, occlusion, arc length from rim shoulder]
     const prof: number[][] = [], edge = 0.13;
@@ -71,13 +80,13 @@ export function buildDiscs(discs: Disc[], o: DiscGeoOpts): THREE.BufferGeometry 
       const a = (j / S) * Math.PI * 2, R = outline(d, a), ca = Math.cos(a), sa = Math.sin(a);
       for (const p of prof) {
         const rr = p[0] < -5 ? Math.max(0, R - 0.42) * (10 + p[0]) : Math.max(0, R + p[0]);
-        const sag = isTop && p[0] < -0.1 ? (noise3(ca * rr * 1.3 + d.seed, 1, sa * rr * 1.3) - 0.5) * 0.05 * smoothstep(0.7, 1.5, rr) : 0;
+        const sag = isTop && d.shade !== -1 && p[0] < -0.1 ? (noise3(ca * rr * 1.3 + d.seed, 1, sa * rr * 1.3) - 0.5) * 0.05 * smoothstep(0.7, 1.5, rr) : 0;
         v.set(ca * rr, p[1] + sag, sa * rr).applyQuaternion(d.q).add(d.c); pos.push(v.x, v.y, v.z);
         const l = Math.hypot(p[2], p[3]); n.set((ca * p[2]) / l, p[3] / l, (sa * p[2]) / l).applyQuaternion(d.q); nor.push(n.x, n.y, n.z);
         const arc = Math.min(rr, R - edge) + (p[0] > -edge - 1e-6 || p[1] < h * 0.9 ? p[5] : 0), ua = a + (d.shade === -1 ? 0 : yaw);
-        uv.push(0.5 + (Math.cos(ua) * arc) / (2 * MAP_HALF), 0.5 + (Math.sin(ua) * arc) / (2 * MAP_HALF));
+        uv.push(0.5 + (Math.cos(ua) * arc) / (2 * half), 0.5 + (Math.sin(ua) * arc) / (2 * half));
         // Rims are thin and catch transmitted light: warmer, brighter.
-        const edgeLit = clamp(1 - Math.abs(p[1]) / h, 0, 1) * 0.75, s = Math.abs(d.shade), o2 = p[4]; col.push(s * o2 * (0.9 + edgeLit * 1.9) * (1 + hue * 0.8), s * o2 * (1 + edgeLit * 1.15), s * o2 * (0.95 - edgeLit * 0.2) * (1 - hue * 0.7));
+        const edgeLit = clamp(1 - Math.abs(p[1]) / h, 0, 1) * 0.75, s = Math.abs(d.shade), o2 = p[4]; if (d.shade === -1 && edgeLit === 0) col.push(o2, o2, o2); else col.push(s * o2 * (0.9 + edgeLit * 1.9) * (1 + hue * 0.8), s * o2 * (1 + edgeLit * 1.15), s * o2 * (0.95 - edgeLit * 0.2) * (1 - hue * 0.45));
       }
     }
     const P = prof.length; for (let j = 0; j < S; j++) for (let i = 0; i < P - 1; i++) { const q = b + j * P + i, w = q + P; if (!(isTop && i === 0 && o.top > 0)) idx.push(q, w, q + 1); idx.push(w, w + 1, q + 1); }

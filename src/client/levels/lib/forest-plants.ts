@@ -70,3 +70,15 @@ export function trunk(seed: number, r: number, h: number, n: number, rows: numbe
   const nr = G.attributes.normal as THREE.BufferAttribute; for (let k = 0; k < ys.length; k++) { const a = k * (n + 1), b = a + n; const v = V().fromBufferAttribute(nr, a).add(V().fromBufferAttribute(nr, b)).normalize(); nr.setXYZ(a, v.x, v.y, v.z); nr.setXYZ(b, v.x, v.y, v.z); }
   return G;
 }
+
+/** Star-topped haircap moss shoot, height 1: the plant level 2 shows from close by, with single-triangle leaves. */
+export function mossShoot(leaves: number, seed: number): THREE.BufferGeometry {
+  const r = mulberry32(seed), p: number[] = [], n: number[] = [], c: number[] = []; const B = [0.02, 0.028, 0.006], M = [0.1, 0.2, 0.018], T = [0.36, 0.5, 0.055], mix = (a: number[], b: number[], t: number) => a.map((v, i) => v + (b[i] - v) * t);
+  for (let i = 0; i < leaves; i++) {
+    const t = i / (leaves - 1), a = i * 2.39996 + r() * 0.5, el = -0.05 + 1.3 * Math.pow(t, 2.4) + r() * 0.2, ca = Math.cos(a), sa = Math.sin(a), ce = Math.cos(el), se = Math.sin(el), y = 0.12 + 0.78 * Math.pow(t, 0.75), L = (0.62 - 0.32 * t * t) * (0.85 + 0.3 * r()), w = 0.095 - 0.03 * t;
+    const c0 = mix(B, M, 0.3 + t * 0.7), c1 = mix(M, T, Math.min(1, 0.12 + 0.9 * t * t + 0.15 * r())); const at = (k: number, s: number, lift: number) => [ca * (0.02 + ce * L * k) - sa * s, y + se * L * k + lift, sa * (0.02 + ce * L * k) + ca * s];
+    const V4 = [at(0, 0, 0), at(0.5, -w, -0.02), at(0.5, w, -0.02), at(1, 0, -0.3 * (1 - t) * L)]; const nn = (s: number) => V(-ca * se * 0.8 - sa * s, ce * 0.8 + 0.35, -sa * se * 0.8 + ca * s).normalize(); const N = [nn(0), nn(-0.55), nn(0.55), nn(0)], C = [c0, mix(c0, c1, 0.5), mix(c0, c1, 0.5), c1];
+    for (const k of [0, 1, 2, 1, 3, 2]) { p.push(...V4[k]); n.push(N[k].x, N[k].y, N[k].z); c.push(...C[k]); }
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(c, 3)); return g;
+}

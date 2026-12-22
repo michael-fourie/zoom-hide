@@ -1,8 +1,7 @@
 /** Shared by levels 0 and 1: light, haze, the glade layout (so the hand-off lines up), and material patches. */
 import * as THREE from 'three';
-import { bakePBR, extend, fbm3, lerp, makeEnv, mulberry32, noise3, pbrMaterial, smoothstep, type PbrMaps } from '../../engine/kit';
+import { bakePBR, extend, fbm3, lerp, makeEnv, mulberry32, pbrMaterial, type PbrMaps } from '../../engine/kit';
 import type { FrameInfo } from '../../engine/types';
-import { BASE_DIST, RATIO } from '../../../shared/levels';
 import { NOISE } from '../../engine/glsl';
 
 /** Golden hour, shared by both levels so shadows agree across the hand-off. */
@@ -18,23 +17,25 @@ export function forestEnv(renderer: THREE.WebGLRenderer, bottom: THREE.ColorRepr
   });
 }
 
-/* ---------- atmosphere: aerial perspective measured from the focus, valley mist, and cutaways ---------- */
+/* ---------- atmosphere: haze and mist fixed in space, so nothing changes colour while the camera travels ---------- */
+/** Metres are the shared working unit. Level 1 is in metres; level 0 shows the same metres 20x smaller around its anchor. */
+export interface Frame { x: number; y: number; z: number; perUnit: number }
+export const METRES: Frame = { x: 0, y: 0, z: 0, perUnit: 1 };
 export interface Atmos { u: Record<string, THREE.IUniform>; update(f: FrameInfo): void; sky: THREE.Mesh }
-export interface AtmosOpts {
-  /** Haze per unit beyond the focus distance, at BASE_DIST. */ haze: number;
-  /** top y, bottom y, strength, noise scale */ mist?: [number, number, number, number];
-  /** Tall things above `y` dissolve when they stand between the camera and the plate of radius r. */ cut?: { r: number; y: number };
-  /** Anything nearer to the camera than this fraction of the focus distance dissolves. */ near: number;
-}
+/** The one horizontal direction the game looks from (rig.ts YAW). */
+export const VIEW: [number, number] = [Math.sin(0.5), Math.cos(0.5)];
+/** Where the camera stands when the whole canopy is framed, in metres: haze is computed as seen from there, always. */
+const FROM = new THREE.Vector3(VIEW[0] * 0.588, 0.809, VIEW[1] * 0.588).multiplyScalar(520);
 const HAZE_GLSL = `
-uniform vec3 uHazeC,uHazeW,uSunD; uniform float uD,uHazeK,uT,uNear; uniform vec4 uMist; uniform vec2 uCut;
+uniform vec3 uHazeC,uHazeW,uSunD,uFrom; uniform float uT; uniform vec4 uMist,uG;
 vec3 zhHaze(vec3 dir){ float s=max(dot(normalize(dir.xz+1e-5),normalize(uSunD.xz)),0.); float b=max(dot(dir,uSunD),0.);
   return mix(uHazeC,uHazeW,s*s*.62+pow(b,6.)*.38)*(1.+.35*pow(b,10.)); }`;
-export function makeAtmos(scene: THREE.Scene, o: AtmosOpts): Atmos {
+/** mist: top y, bottom y, strength, noise scale, all in the level's own units. */
+export function makeAtmos(scene: THREE.Scene, frame: Frame, mist?: [number, number, number, number]): Atmos {
   const sun = new THREE.Vector3(...SUN).normalize();
   const u: Record<string, THREE.IUniform> = {
-    uHazeC: { value: HAZE_COOL }, uHazeW: { value: HAZE_WARM }, uSunD: { value: sun }, uD: { value: 26 }, uHazeK: { value: o.haze }, uT: { value: 0 },
-    uNear: { value: o.near }, uMist: { value: new THREE.Vector4(...(o.mist ?? [0, -1, 0, 1])) }, uCut: { value: new THREE.Vector2(o.cut?.r ?? 0, o.cut?.y ?? 0) },
+    uHazeC: { value: HAZE_COOL }, uHazeW: { value: HAZE_WARM }, uSunD: { value: sun }, uT: { value: 0 }, uFrom: { value: FROM },
+    uG: { value: new THREE.Vector4(frame.x, frame.y, frame.z, frame.perUnit) }, uMist: { value: new THREE.Vector4(...(mist ?? [0, -1, 0, 1])) },
   };
   const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, depthTest: false, uniforms: u, fog: false,
@@ -42,32 +43,22 @@ export function makeAtmos(scene: THREE.Scene, o: AtmosOpts): Atmos {
     fragmentShader: `varying vec3 d;${HAZE_GLSL} void main(){ vec3 v=normalize(d); gl_FragColor=vec4(mix(zhHaze(v),vec3(.3,.45,.7),smoothstep(.02,.5,v.y)*.7),1.); }`,
   }));
   sky.frustumCulled = false; sky.renderOrder = -100; scene.add(sky);
-  return {
-    u, sky,
-    update(f) {
-      const D = BASE_DIST * RATIO ** -f.localZoom;
-      u.uD.value = D; u.uT.value = f.time; u.uHazeK.value = o.haze * Math.min(1, Math.pow(BASE_DIST / D, 1)) * (D < BASE_DIST ? lerp(1.7, 1, D / BASE_DIST) : 1);
-    },
-  };
+  return { u, sky, update(f) { u.uT.value = f.time; } };
 }
 const FD_FIX = THREE.ShaderChunk.normal_fragment_begin.replace('gl_FrontFacing ? 1.0 : - 1.0', '1.0');
 
-/** Adds world position, haze/mist and dissolves to a lit material. */
+/** Adds world position (vWP), position in metres (vG) and the haze to a lit material. */
 export function atmos<T extends THREE.Material>(m: T, a: Atmos): T {
-  extend(m, 'zhAtmosB', (s) => {
+  extend(m, 'zhAtmosC', (s) => {
     Object.assign(s.uniforms, a.u);
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWP; varying float vCut,vTall; uniform vec2 uCut; uniform float uD,uNear;')
-      .replace('#include <project_vertex>', '#include <project_vertex>\n{ vec4 wq=vec4(transformed,1.);\n#ifdef USE_INSTANCING\nwq=instanceMatrix*wq;\n#endif\nvWP=(modelMatrix*wq).xyz; vCut=0.; vTall=0.;\n#ifdef USE_INSTANCING\nif(uCut.x>0.){ vTall=step(6.,instanceMatrix[1].y); vec3 c=vec3(instanceMatrix[3].x,9.,instanceMatrix[3].z)-cameraPosition; float t=-cameraPosition.y/min(c.y,-1e-3); if(c.y<0.) vCut=1.-smoothstep(uCut.x,uCut.x+.06,length(cameraPosition.xz+c.xz*t)); vec3 b=c-vec3(0.,5.,0.); t=-cameraPosition.y/min(b.y,-1e-3); if(b.y<0.) vCut=max(vCut,1.-smoothstep(uCut.x*.7,uCut.x*.7+.06,length(cameraPosition.xz+b.xz*t))); vCut=max(vCut,1.-smoothstep(uNear*.997,uNear,length(c)/uD)); }\n#endif\n }');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\n${NOISE}\nvarying vec3 vWP; varying float vCut,vTall;\n${HAZE_GLSL}`)
-      .replace('#include <clipping_planes_fragment>', `{ vec3 r=vWP-cameraPosition; float dc=length(r); float ig=fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))));
-        float k=1.-smoothstep(uNear*.8,uNear,dc/uD);
-        if(uCut.x>0.) k=vCut*max(vTall,smoothstep(0.,.02,vWP.y-uCut.y-.55*zhNoise(vWP*vec3(5.,.6,5.))));
-        if(k>ig*.98+.01) discard; }`)
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWP,vG; uniform vec4 uG;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\n{ vec4 wq=vec4(transformed,1.);\n#ifdef USE_INSTANCING\nwq=instanceMatrix*wq;\n#endif\nvWP=(modelMatrix*wq).xyz; vG=(vWP-uG.xyz)*uG.w; }');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\n${NOISE}\nvarying vec3 vWP,vG;\n${HAZE_GLSL}`)
       .replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb=min(diffuseColor.rgb*1.42,vec3(.92));') // albedos were tuned under a brighter sun
-      .replace('#include <fog_fragment>', `{ vec3 r=vWP-cameraPosition; float dc=length(r); r/=dc; float e=max(0.,dc-uD*.92)*uHazeK; float f=1.-exp(-pow(e,1.35));
+      .replace('#include <fog_fragment>', `{ float back=max(0.,dot(vG.xz,vec2(${(-VIEW[0]).toFixed(5)},${(-VIEW[1]).toFixed(5)}))/20.-2.2); float f=1.-exp(-pow(back*.036,1.3));
         if(uMist.z>0.){ float n=zhNoise(vWP.xz*uMist.w+vec2(uT*.02,0.))*.6+zhNoise(vWP.xz*uMist.w*2.7+4.)*.4; float my=1.-smoothstep(uMist.y,uMist.x,vWP.y+(n-.5)*.9);
-          float mf=my*uMist.z*smoothstep(.25,.75,n)*smoothstep(1.5,16.,uD); f=1.-(1.-f)*(1.-mf); }
-        gl_FragColor.rgb=mix(gl_FragColor.rgb,zhHaze(r)*.92,f); }`);
+          f=1.-(1.-f)*(1.-my*uMist.z*smoothstep(.25,.75,n)); }
+        gl_FragColor.rgb=mix(gl_FragColor.rgb,zhHaze(normalize(vG-uFrom))*.92,f); }`);
   });
   return m;
 }
@@ -152,35 +143,46 @@ export function memo<T>(r: THREE.WebGLRenderer, k: string, fn: () => T): T {
 const drop = (p: PbrMaps) => { (p.heightMap as unknown as { renderTarget?: THREE.WebGLRenderTarget }).renderTarget?.dispose(); return p; };
 export const rockMaps = (r: THREE.WebGLRenderer, size: number) => memo(r, 'rock', () => drop(bakePBR(r, { size, frag: ROCK, normalStrength: 2.4 })));
 export const barkMaps = (r: THREE.WebGLRenderer, size: number) => memo(r, 'bark', () => drop(bakePBR(r, { size, frag: BARK, normalStrength: 2.2 })));
+/** Skin of the bark at arm's length, 20 cm per tile: fibres, lifted scales and cracks. Same recipe as level 2's bark. */
+const BARK_FINE = `vec3 vb(vec2 p,float per){ vec2 n=floor(p),f=fract(p),mg=vec2(0.),mr=vec2(0.); float md=8.,id=0.;
+    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){ vec2 g=vec2(i,j),c=mod(n+g,per); vec2 r=g+.12+.76*zhHash2(c)-f; float d=dot(r,r); if(d<md){md=d;mr=r;mg=g;id=zhHash(c+3.7);} }
+    float b=8.; for(int j=-2;j<=2;j++)for(int i=-2;i<=2;i++){ vec2 g=mg+vec2(i,j),c=mod(n+g,per); vec2 r=g+.12+.76*zhHash2(c)-f; if(dot(mr-r,mr-r)>1e-5) b=min(b,dot(.5*(mr+r),normalize(r-mr))); } return vec3(b,id,sqrt(md)); }
+  void surface(vec2 uv,out vec3 a,out float h,out float r,out float o){ vec2 w=.05*vec2(zhNoiseT(uv*6.,6.),zhNoiseT(uv*6.+2.,6.)),q=uv+w; float fib=zhNoiseT(q*vec2(8.,64.),64.)*.6+zhNoiseT(q*vec2(16.,128.),128.)*.4;
+    vec3 A=vb(q*4.,4.),b=vb(q*24.,24.),c=vb(q*9.+w*8.,9.); float sc=smoothstep(0.,.14,A.x),sd=smoothstep(0.,.12,b.x),se=smoothstep(0.,.1,c.x); h=.42*sc+.30*se*(.5+c.y)+.16*sd*(.6+.5*b.y)+.16*fib+.16*zhFbmT(uv+.2,5.);
+    float cv=min(sc,min(.35+.65*sd,.2+.8*se)),n=zhFbmT(uv,6.),n2=zhFbmT(uv+.5,22.); a=mix(vec3(.125,.052,.026),vec3(.235,.115,.062),fib*.6+n*.5-.1); a=mix(a,vec3(.29,.235,.185),smoothstep(.45,.85,c.y*.6+n*.55)*.75); a*=(.32+.68*cv)*(.6+.75*n2); r=.8; o=1.; }`;
+export const barkFineMaps = (r: THREE.WebGLRenderer, size: number) => memo(r, 'barkFine', () => drop(bakePBR(r, { size, frag: BARK_FINE, normalStrength: 1.6 })));
 export const groundMaps = (r: THREE.WebGLRenderer, size: number) => memo(r, 'ground', () => drop(bakePBR(r, { size, frag: GROUND, normalStrength: 2.2 })));
 
-export interface HardOpts { scale: number; tri: boolean; moss: number; mossColor?: [number, number, number]; mossLo?: number; wetY?: number; mossF?: number; key: string; tint?: [number, number, number] }
-/** Rock or bark: world-space triplanar (or uv) maps, moss on upward faces, damp darkening near water. */
+export interface HardOpts { scale: number; tri: boolean; moss: number; mossColor?: [number, number, number]; mossLo?: number; wetY?: number; wetW?: number; mossF?: number; key: string; tint?: [number, number, number];
+  /** Close-up layer for uv-mapped bark: PBR maps and how many times they repeat per uv tile. */ fine?: { maps: PbrMaps; rep: [number, number] } }
+/** All lengths and frequencies are per metre. Rock or bark: world-space triplanar (or uv) maps, moss on upward faces, damp darkening near water. */
 export function hardMaterial(maps: PbrMaps, a: Atmos, o: HardOpts, p: THREE.MeshStandardMaterialParameters = {}): THREE.MeshStandardMaterial {
   const m = pbrMaterial(maps, p); const v = (x: number) => x.toFixed(4); const mc = o.mossColor ?? [0.10, 0.17, 0.028], lo = o.mossLo ?? 0.35, t = o.tint ?? [1, 1, 1];
   const smp = o.tri
     ? (tex: string) => `(texture2D(${tex},P.zy)*W.x+texture2D(${tex},P.xz)*W.y+texture2D(${tex},P.xy)*W.z)`
     : (tex: string) => `texture2D(${tex},vMapUv)`;
-  extend(m, `zhHard7|${JSON.stringify(o)}`, (s) => {
+  extend(m, `zhHard8|${JSON.stringify({ ...o, fine: o.fine?.rep })}`, (s) => {
+    if (o.fine) { s.uniforms.tF = { value: o.fine.maps.map }; s.uniforms.tFN = { value: o.fine.maps.normalMap }; }
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWN;')
       .replace('#include <defaultnormal_vertex>', '#include <defaultnormal_vertex>\n vWN=inverseTransformDirection(transformedNormal,viewMatrix);');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vWN;')
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vWN; ${o.fine ? 'uniform sampler2D tF,tFN;' : ''}`)
       .replace('#include <map_fragment>', '') // merged below, order matters: gamma2 patch already replaced it
       .replace('void main() {', `float zhMoss; vec4 zhORM;\nvoid main() {`)
       .replace(/#ifdef USE_MAP\s+vec4 zhT=texture2D\(map,vMapUv\); diffuseColor\*=vec4\(zhT\.rgb\*zhT\.rgb,zhT\.a\);\s+#endif/, `
-        vec3 gN=normalize(vWN); vec3 P=vWP*${v(o.scale)}; vec3 W=pow(abs(gN),vec3(5.)); W/=W.x+W.y+W.z;
+        vec3 gN=normalize(vWN); vec3 P=vG*${v(o.scale)}; vec3 W=pow(abs(gN),vec3(5.)); W/=W.x+W.y+W.z;
         vec4 zhT=${smp('map')}; zhORM=${smp('roughnessMap')}; diffuseColor.rgb*=zhT.rgb*zhT.rgb*vec3(${t.map(v).join(',')});
-        float mb=zhFbm(vWP.xz*${v(o.scale * 3)}+vWP.y*${v(o.scale * 2)}); float mf=zhNoise(vWP*${v((o.mossF ?? 110) * 0.45)})*.55+.45*zhNoise(vWP*${v(o.mossF ?? 110)});
+        float mb=zhFbm(vG.xz*${v(o.scale * 3)}+vG.y*${v(o.scale * 2)}); float mf=zhNoise(vG*${v((o.mossF ?? 110) * 0.45)})*.55+.45*zhNoise(vG*${v(o.mossF ?? 110)});
         zhMoss=smoothstep(${v(lo)},${v(lo + 0.3)},gN.y*.75+(mb-.5)*1.5+(zhORM.r-.7)*-.25+(mf-.5)*.35)*${v(o.moss)};
         vec3 mcol=vec3(${mc.map(v).join(',')})*(.22+1.55*mf*mf+.35*mb)*mix(vec3(1.),vec3(1.55,1.2,.7),smoothstep(.45,.7,mb));
+        ${o.fine ? `vec2 fu=vMapUv.yx*vec2(${v(o.fine.rep[1])},${v(-o.fine.rep[0])}); vec4 zf=texture2D(tF,fu); zf*=zf; float fl=dot(zf.rgb,vec3(.3333)); diffuseColor.rgb*=.5+5.*fl; mcol*=.5+3.6*fl;` : ''}
         diffuseColor.rgb=mix(diffuseColor.rgb,mcol,zhMoss);
-        ${o.wetY !== undefined ? `float wet=1.-smoothstep(${v(o.wetY)},${v(o.wetY + 0.12)},vWP.y+(mb-.5)*.1); diffuseColor.rgb*=1.-.55*wet;` : 'float wet=0.;'}`)
+        ${o.wetY !== undefined ? `float wet=1.-smoothstep(${v(o.wetY)},${v(o.wetY + (o.wetW ?? 0.12))},vG.y+(mb-.5)*.1); diffuseColor.rgb*=1.-.55*wet;` : 'float wet=0.;'}`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor=mix(mix(zhORM.g,.95,zhMoss),.25,wet);')
       .replace('#include <normal_fragment_maps>', `{ ${o.tri
         ? `vec3 nx=texture2D(normalMap,P.zy).xyz*2.-1.,ny=texture2D(normalMap,P.xz).xyz*2.-1.,nz=texture2D(normalMap,P.xy).xyz*2.-1.;
            vec3 wn=vec3(0.,nx.y,nx.x)*W.x+vec3(ny.x,0.,ny.y)*W.y+vec3(nz.x,nz.y,0.)*W.z; vec3 bump=wn*normalScale.x;`
-        : `vec3 mapN=texture2D(normalMap,vNormalMapUv).xyz*2.-1.; vec3 bump=inverseTransformDirection(tbn*vec3(mapN.xy*normalScale,0.),viewMatrix);`}
-        vec3 mn=vec3(mf-.5,.0,zhNoise(vWP*${v((o.mossF ?? 110) * 0.5)}+9.)-.5)*2.2; bump=mix(bump,mn,zhMoss);
+        : `vec3 mapN=texture2D(normalMap,vNormalMapUv).xyz*2.-1.; ${o.fine ? 'vec2 fn=texture2D(tFN,fu).xy*2.-1.; mapN.xy+=vec2(-fn.y,fn.x)*.8;' : ''} vec3 bump=inverseTransformDirection(tbn*vec3(mapN.xy*normalScale,0.),viewMatrix);`}
+        vec3 mn=vec3(mf-.5,.0,zhNoise(vG*${v((o.mossF ?? 110) * 0.5)}+9.)-.5)*2.2; bump=mix(bump,mn,zhMoss);
         normal=normalize((viewMatrix*vec4(normalize(gN+bump),0.)).xyz); }`)
       .replace('#include <aomap_fragment>', 'float ambientOcclusion=mix(zhORM.r,.75+.25*mf,zhMoss); reflectedLight.indirectDiffuse*=ambientOcclusion; reflectedLight.indirectSpecular*=ambientOcclusion;');
   });
@@ -226,24 +228,18 @@ export function instanced(g: THREE.BufferGeometry, m: THREE.Material | THREE.Mat
 }
 export const mixc = (a: readonly number[], b: readonly number[], t: number): [number, number, number] => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
 
-/* ---------- the glade, in level-1 units (metres). Level 0 draws the same things 20x smaller. ---------- */
+/* ---------- the glade's landmarks, in level-1 units (metres). Levels 0, 1 and 2 agree on these. ---------- */
 export const GLADE = {
   logA: 0.42, // log direction (radians, around +Y)
   logX: 1.6, logZ: 0.4, logR: 0.62, logL: 7.4, logY: 0.42,
   boulders: [] as { x: number; z: number; s: number; v: number; ry: number; sy: number }[],
-  trunks: [] as { x: number; z: number; r: number; h: number; ry: number }[],
 };
-export const streamZ = (x: number) => 6.6 + 1.25 * Math.sin(x * 0.24 + 0.4) + 0.45 * Math.sin(x * 0.61);
-export const streamDist = (x: number, z: number) => { const d = 0.3 * Math.cos(x * 0.24 + 0.4) + 0.27 * Math.cos(x * 0.61); return (z - streamZ(x)) / Math.sqrt(1 + d * d); };
-/** Signed distances in the log's frame: along, across. */
-export const logFrame = (x: number, z: number): [number, number] => { const c = Math.cos(GLADE.logA), s = Math.sin(GLADE.logA), dx = x - GLADE.logX, dz = z - GLADE.logZ; return [dx * c - dz * s, dx * s + dz * c]; };
-export const gladeRim = (x: number, z: number) => { const a = Math.atan2(z, x); return 10.6 + 2.4 * (noise3(Math.cos(a) * 1.7 + 5, Math.sin(a) * 1.7 + 5, 3) - 0.5) * 2; };
-/** How open the ground is towards the sun, so the low light reaches the glade. */
-export const sunGap = (x: number, z: number) => { const l = Math.hypot(SUN[0], SUN[2]); const al = (x * SUN[0] + z * SUN[2]) / l, ac = Math.abs(x * SUN[2] - z * SUN[0]) / l; return al > 0 ? (1 - smoothstep(5.5, 8.5, ac)) * (1 - smoothstep(24, 32, al)) : 0; };
-{
-  const r = mulberry32(4242);
+{ const r = mulberry32(4242);
   const B: [number, number, number][] = [[-4.6, -2.2, 1.5], [-3.1, -3.6, 0.85], [-5.6, -0.4, 0.7], [5.8, -4.4, 1.35], [6.9, -3.0, 0.8], [4.4, -6.2, 0.75], [-2.4, 4.9, 1.05], [-1.0, 5.6, 0.6], [6.3, 4.6, 1.15], [-7.6, 4.3, 1.2], [0.6, -7.6, 1.25], [1.9, -7.0, 0.65], [-8.3, -5.0, 1.0], [8.6, 1.4, 0.9], [3.6, 5.9, 0.55]];
-  B.forEach(([x, z, s], i) => GLADE.boulders.push({ x, z, s, v: i % 3, ry: r() * 6.28, sy: 0.8 + r() * 0.35 }));
-  let a = 0.35;
-  while (a < 6.5) { const R = 9.0 + r() * 2.6; const x = Math.cos(a) * R, z = Math.sin(a) * R; const h = r(); const rr = 0.3 + r() * 0.34, ry = r() * 6.28; if (Math.abs(streamDist(x, z)) > 1.5 && sunGap(x, z) < 0.5) GLADE.trunks.push({ x, z, r: rr, h: 13 + h * 5, ry }); a += 0.3 + r() * 0.34; }
-}
+  B.forEach(([x, z, s], i) => GLADE.boulders.push({ x, z, s, v: i % 3, ry: r() * 6.28, sy: 0.8 + r() * 0.35 })); }
+
+/* ---------- the shader's noise on the CPU, to plant things where a material paints them ---------- */
+const fr = (x: number) => x - Math.floor(x);
+const h2 = (x: number, y: number) => { let a = fr(x * 0.1031), b = fr(y * 0.1031), c = a; const d = a * (b + 33.33) + b * (c + 33.33) + c * (a + 33.33); a += d; b += d; c += d; return fr((a + b) * c); };
+const n2 = (x: number, y: number) => { const i = Math.floor(x), j = Math.floor(y), f = x - i, g = y - j, u = f * f * f * (f * (f * 6 - 15) + 10), v = g * g * g * (g * (g * 6 - 15) + 10); return lerp(lerp(h2(i, j), h2(i + 1, j), u), lerp(h2(i, j + 1), h2(i + 1, j + 1), u), v); };
+export const glslFbm = (x: number, y: number) => { let s = 0, a = 0.5; for (let i = 0; i < 5; i++) { s += a * n2(x, y); const X = 1.6 * x - 1.2 * y + 7.3; y = 1.2 * x + 1.6 * y + 7.3; x = X; a *= 0.5; } return s; };
