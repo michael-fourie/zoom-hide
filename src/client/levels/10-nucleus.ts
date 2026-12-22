@@ -112,6 +112,6 @@ const build: LevelFactory = (ctx) => {
 
   const heightAt = softHeight((x, z) => { let h = field(x, z); for (const n of ns) { const d = n.r * n.r - (x - n.p.x) ** 2 - (z - n.p.z) ** 2; if (d > 0) h = Math.max(h, n.p.y + Math.sqrt(d)); } return h; });
   return { scene, anchor: null, heightAt, sun, pickables: [nucPick, groundPick, cordPick, beadPick], pitch: 46,
-    look: { bloom: 0.36, bloomThreshold: 1.05, vignette: 0.34, saturation: 1.05, contrast: 1.05, ao: 0.9, dof: 0.35 }, update: (f) => { time.value = f.time; } };
+    look: { saturation: 1.05, contrast: 1.05 }, update: (f) => { time.value = f.time; } };
 };
 export default build;

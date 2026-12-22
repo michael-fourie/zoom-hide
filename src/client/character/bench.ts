@@ -40,7 +40,7 @@ async function sheet(p: P) {
 }
 function view(dist: number, yaw: number, pitch: number, y: number, at = new THREE.Vector3(0, 0, 0)) {
   const r = world.rig; r.lock = { level: r.n, pos: at.clone().add(new THREE.Vector3(0, y, 0)), min: -1, max: 1 }; r.target.copy(r.lock.pos);
-  r.z = r.tz = r.n - Math.log(dist / r_BASE) / Math.log(20); r.yaw = r.tyaw = (yaw * Math.PI) / 180; r.pitch = r.tpitch = (pitch * Math.PI) / 180; world.time = 5; world.render(1 / 60); world.render(1 / 60);
+  r.z = r.tz = r.n - Math.log(dist / r_BASE) / Math.log(20); r.yaw = (yaw * Math.PI) / 180; r.pitch = (pitch * Math.PI) / 180; world.time = 5; world.render(1 / 60); world.render(1 / 60);
 }
 let r_BASE = 26;
 function decorate(c: Character, k: number) {
@@ -68,7 +68,7 @@ async function hide(p: P) {
       for (let k = 0; k < 8; k++) { v.set(k & 1 ? box.max.x : box.min.x, k & 2 ? box.max.y : box.min.y, k & 4 ? box.max.z : box.min.z).project(cam); const X = (v.x * 0.5 + 0.5) * W, Y = (0.5 - v.y * 0.5) * H; x0 = Math.min(x0, X); x1 = Math.max(x1, X); y0 = Math.min(y0, Y); y1 = Math.max(y1, Y); }
       for (let y = y0; y < y1; y += 6) for (let x = x0; x < x1; x += 6) { const h = world.pick(x, y, c.targets); if (h && h.object === c.targets[0]) { sum.add(world.sampleLinear(x, y, 0)); m++; } }
       sum.multiplyScalar(1 / Math.max(1, m)); const f = (k: THREE.Color) => k.toArray().map((q) => +q.toFixed(3));
-      out.push({ pose: POSES[s.pose].id, wanted: f(colours[i]), body: f(sum), css: [sceneToCss(colours[i], map.look), sceneToCss(sum, map.look)], albedo: a.map((q) => +q.toFixed(3)), white: f(map.white), glow: +map.glowFor(colours[i]).toFixed(2), ms: +ms.toFixed(1), roundTrip: albedoToCss(displayToAlbedo('#6a8a40', map), map), inv: sceneToCss(cssToScene('#c08050', map.look), map.look) });
+      out.push({ pose: POSES[s.pose].id, wanted: f(colours[i]), body: f(sum), css: [sceneToCss(colours[i]), sceneToCss(sum)], albedo: a.map((q) => +q.toFixed(3)), white: f(map.white), glow: +map.glowFor(colours[i]).toFixed(2), ms: +ms.toFixed(1), roundTrip: albedoToCss(displayToAlbedo('#6a8a40', map), map), inv: sceneToCss(cssToScene('#c08050', map.look), map.look) });
     });
   });
   world.touchShadows(n); lv.scene.updateMatrixWorld(true); world.render(1 / 60); todo.forEach((f) => f()); world.render(1 / 60); return out;
@@ -82,7 +82,7 @@ async function play() {
   const hit = (e: PointerEvent) => { const b = canvas.getBoundingClientRect(), c = new THREE.Raycaster(); c.setFromCamera(new THREE.Vector2(((e.clientX - b.left) / b.width) * 2 - 1, 1 - ((e.clientY - b.top) / b.height) * 2), world.active.camera); for (const k of made) { const h = c.intersectObjects(k.targets)[0]; if (h) return { k, h }; } return null; };
   let cur: Character | null = null;
   canvas.addEventListener('pointerdown', (e) => { const h = hit(e); if (h && e.button === 0) { painting = true; cur = h.k; cur.beginStroke({ kind: 'streak', color: [0.8, 0.1, 0.2], radius: 0.05, opacity: 1 }, h.h); } });
-  canvas.addEventListener('pointermove', (e) => { if (painting && cur) { const h = hit(e); if (h?.k === cur) cur.extendStroke(h.h); } else if (e.buttons) r.orbitBy(-e.movementX * 0.005, e.movementY * 0.005); });
+  canvas.addEventListener('pointermove', (e) => { if (painting && cur) { const h = hit(e); if (h?.k === cur) cur.extendStroke(h.h); } else if (e.buttons) ((r.yaw += -e.movementX * 0.005), (r.pitch += e.movementY * 0.005)); });
   addEventListener('pointerup', () => { cur?.endStroke(); painting = false; cur = null; });
   const loop = (t: number) => { const dt = Math.min(0.05, (t - last) / 1000); last = t; made.forEach((c) => c.update(dt, t / 1000)); world.frame(dt); requestAnimationFrame(loop); }; requestAnimationFrame(loop);
 }

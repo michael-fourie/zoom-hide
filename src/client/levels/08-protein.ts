@@ -141,6 +141,6 @@ const build: LevelFactory = (ctx) => {
   const soft = softHeight((x, z) => { let h = floor(x, z); for (const b of near) { const d = b.r * b.r - (x - b.p.x) ** 2 - (z - b.p.z) ** 2; if (d > 0) h = Math.max(h, b.p.y + Math.sqrt(d) * 0.6); }
     for (const [hx, hz, up, yaw, tilt, len, R] of HELICES) { if (Math.abs(tilt) > 20) continue; const a = (yaw * Math.PI) / 180, dx = x - hx, dz = z - hz, t = dx * Math.cos(a) + dz * Math.sin(a), s = -dx * Math.sin(a) + dz * Math.cos(a); if (Math.abs(t) < len / 2 && Math.abs(s) < R) h = Math.max(h, base(hx, hz) + up + Math.sin((tilt * Math.PI) / 180) * t + Math.sqrt(R * R - s * s)); } return h; });
   return { scene, anchor, sun, pickables: picks, pitch: 50, heightAt: (x, z) => { const t = 1 - smoothstep(0.6, 1.6, Math.hypot(x - anchor.x, z - anchor.z)); return clamp(soft(x, z), -4, 6) * (1 - t) + anchor.y * t; },
-    look: { bloom: 0.3, bloomThreshold: 1.05, vignette: 0.3, saturation: 1.06, contrast: 1.12, ao: 0.95, dof: 0.4 }, update: (f) => { time.value = f.time; } };
+    look: { saturation: 1.06, contrast: 1.12 }, update: (f) => { time.value = f.time; } };
 };
 export default build;

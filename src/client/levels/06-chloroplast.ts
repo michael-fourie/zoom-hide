@@ -144,7 +144,7 @@ const build: LevelFactory = (ctx) => {
   return {
     scene, sun, pickables, anchor: new THREE.Vector3(ANCHOR6[0], topY, ANCHOR6[1]), pitch: 44,
     heightAt: (x, z) => { let h = F(x, z); for (const { g, top } of nearG) { const d = Math.hypot(x - g.x, z - g.z); if (d < g.r + 0.9) h = Math.max(h, lerp(h, g === plan[0] ? topY : top, 1 - smoothstep(g.r * 0.72, g.r + 0.9, d))); } return h; },
-    look: { exposure: 1, bloom: 0.24, bloomThreshold: 1.1, vignette: 0.26, saturation: 1, contrast: 1.08, ao: 1, dof: 0.5 },
+    look: { exposure: 1, saturation: 1, contrast: 1.08 },
     update(f) { clock.value = f.time; },
   };
 };

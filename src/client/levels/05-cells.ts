@@ -167,7 +167,7 @@ const build: LevelFactory = (ctx) => {
   const motes = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(Array.from({ length: 110 }, () => [r3() * 26 - 13, r3() * 4.5, r3() * 26 - 13]).flat(), 3)), new THREE.PointsMaterial({ size: 0.05, color: new THREE.Color(0.9, 1.4, 1.1), transparent: true, opacity: 0.5, depthWrite: false })); scene.add(motes);
   return {
     scene, anchor, pickables: pick, sun, pitch: 54, heightAt: focusHeight,
-    look: { exposure: 1, bloom: 0.3, bloomThreshold: 1.25, vignette: 0.32, saturation: 1.08, contrast: 1.12, ao: 0.85, dof: 0.45 },
+    look: { exposure: 1, saturation: 1.08, contrast: 1.12 },
     update: (f) => { motes.position.set(Math.sin(f.time * 0.09) * 0.8, Math.sin(f.time * 0.13) * 0.35, Math.cos(f.time * 0.08) * 0.8); },
   };
 };

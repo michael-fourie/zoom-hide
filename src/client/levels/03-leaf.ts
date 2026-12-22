@@ -30,7 +30,7 @@ const level: LevelFactory = (ctx) => {
   const smooth = (x: number, z: number) => { const s = z < zc(x) ? -1 : 1, w = halfW(clamp(x, -9.6, 9.6), s, 0); const cz = zc(x) + clamp(z - zc(x), -w, w); return leafH(clamp(x, -9.8, 9.8), cz); };
   return {
     scene, sun, anchor: LEAF_ANCHOR.clone(), heightAt: smooth, pickables: [proxy, leaf.soft, leaf.lady, ...leaf.proxies],
-    look: { ao: 0.75, dof: 0.75, bloom: 0.3, bloomThreshold: 1.3, vignette: 0.35, contrast: 1.1 },
+    look: { contrast: 1.1 },
   };
 };
 export default level;

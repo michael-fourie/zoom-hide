@@ -12,18 +12,15 @@ export interface BuildCtx {
   q: <T>(low: T, medium: T, high: T) => T;
 }
 
-/** Look/grade parameters. The compositor interpolates between levels while zooming. */
+/**
+ * A level's grade. Constant for that level at every zoom, applied to its own pixels before scales are merged,
+ * so nothing shifts colour while zooming. Bloom, vignette and tone mapping are the same everywhere.
+ */
 export interface Look {
   exposure: number; // default 1
-  bloom: number; // strength, default 0.25
-  bloomThreshold: number; // linear luminance, default 1.0
-  vignette: number; // 0..1, default 0.25
   saturation: number; // default 1
-  contrast: number; // default 1
+  contrast: number; // default 1, pivots on middle grey
   tint: [number, number, number]; // multiplied, default 1,1,1
-  ao: number; // ambient occlusion strength 0..1, default 0.8
-  /** Background blur amount 0..1 for things far behind the focus distance. Default 0.35 */
-  dof: number;
 }
 
 export interface FrameInfo {
@@ -52,6 +49,17 @@ export interface Level {
   sun?: THREE.DirectionalLight;
   dynamicShadows?: boolean;
   look?: Partial<Look>;
+  /**
+   * How this level sits inside the one above, fixed in space: fully this level inside `inner` (local units from the
+   * origin), fully the parent beyond `outer`. Default 15..27. The view at local zoom 0 reaches about 30 units out, so the
+   * parent stays visible at the edges until roughly local zoom 0.1.
+   */
+  rim?: { inner: number; outer: number };
+  /**
+   * True when this level is an object rather than ground: pixels it does not draw (no background!) show the parent
+   * level, which keeps rendering behind it. rim then only trims stray geometry.
+   */
+  cutout?: boolean;
   /** Preferred starting camera pitch in degrees (default 52). */
   pitch?: number;
   update?(f: FrameInfo): void;
@@ -59,7 +67,4 @@ export interface Level {
 
 export type LevelFactory = (ctx: BuildCtx) => Level | Promise<Level>;
 
-export const DEFAULT_LOOK: Look = {
-  exposure: 1, bloom: 0.25, bloomThreshold: 1, vignette: 0.25, saturation: 1, contrast: 1,
-  tint: [1, 1, 1], ao: 0.8, dof: 0.35,
-};
+export const DEFAULT_LOOK: Look = { exposure: 1, saturation: 1, contrast: 1, tint: [1, 1, 1] };

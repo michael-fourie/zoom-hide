@@ -510,7 +510,7 @@ export class Game {
     for (const p of this.hidersLeft) {
       p.ready = false;
       if (p.body) continue;
-      const a = this.io.rng() * Math.PI * 2, r = 2 + this.io.rng() * 6, yaw = this.io.rng() * Math.PI;
+      const a = this.io.rng() * Math.PI * 2, r = 1.5 + this.io.rng() * 3, yaw = this.io.rng() * Math.PI;
       p.body = cleanBody({
         level: Math.floor(this.io.rng() * LEVEL_COUNT), pos: [Math.cos(a) * r, 0, Math.sin(a) * r],
         quat: [0, Math.sin(yaw), 0, Math.cos(yaw)], scale: 1, pose: 0, gloss: 0.2, glow: 0,

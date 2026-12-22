@@ -10,7 +10,7 @@ const TIPS = [
   'Every wrong tap costs time, so be sure before you tap.',
   'Scan a scale to learn how many are hiding on it.',
   'Small scales look strange. A body in the wrong place looks stranger.',
-  'Circle a spot. A flat disguise only works from one side.',
+  'Everyone looks from the same direction. Check the edges of things.',
 ];
 export const hidersOf = (s: RoomState): Player[] => s.players.filter((p) => p.foundAt !== null || p.role === 'hider');
 

@@ -283,7 +283,7 @@ const build: LevelFactory = (ctx) => {
   const anchor = V(ANCHOR.x, H(ANCHOR.x, ANCHOR.z), ANCHOR.z);
   return {
     scene, anchor, pickables: pick, sun, pitch: 50, heightAt: (x, z) => (H(x, z) + H(x + 0.5, z) + H(x - 0.5, z) + H(x, z + 0.5) + H(x, z - 0.5)) / 5 * 0.8,
-    look: { exposure: 1, bloom: 0.28, bloomThreshold: 1.3, vignette: 0.3, saturation: 1.08, contrast: 1.12, ao: 0.7, dof: 0.45 },
+    look: { exposure: 1, saturation: 1.08, contrast: 1.12 },
     update: (f) => { motes.position.set(Math.sin(f.time * 0.07) * 0.9, Math.sin(f.time * 0.11) * 0.4, Math.cos(f.time * 0.06) * 0.9); },
   };
 };

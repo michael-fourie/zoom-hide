@@ -106,7 +106,7 @@ const level: LevelFactory = (ctx) => {
   return {
     scene, sun, anchor, heightAt: (x, z) => soft.at(x, z) + fix * Math.exp(-((x - anchor.x) ** 2 + (z - anchor.z) ** 2) / 1.5),
     pickables: [pick, ...proxies],
-    look: { ao: 0.9, dof: 0.75, bloom: 0.3, bloomThreshold: 1.3, vignette: 0.28, exposure: 1.18, contrast: 1.2 },
+    look: { exposure: 1.18, contrast: 1.2 },
   };
 };
 export default level;

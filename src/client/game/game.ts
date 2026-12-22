@@ -4,7 +4,7 @@ import type { Body, HiderSnapshot, Phase, Player, RoomState, StrokeData, View } 
 import { createAudio } from '../audio';
 import { bodyOffset, calibrate, createCharacter, cssToScene, orientOnSurface, poseGeometry, prewarmCharacters, sceneToCss, type AlbedoMapper, type Character } from '../character';
 import { World, type Pick } from '../engine/world';
-import { DEFAULT_LOOK, type Quality } from '../engine/types';
+import type { Quality } from '../engine/types';
 import { clamp, lerp } from '../engine/kit';
 import { createUI, getPrefs } from '../ui';
 import { DEFAULT_TOOLS } from '../ui/dock';
@@ -36,7 +36,10 @@ export class Game {
   private bodyTimer = 0; private bodySent = 0; private viewSent = 0; private lastView = '';
   private scanAt = 0; private phase: Phase | 'home' | 'practice' = 'home'; private round = -1;
   private follow: string | null = null; private views = new Map<string, View>();
-  private tour: { at: number; stops: { z: number; x: number; y: number; dur: number; hold: number; cut?: boolean }[]; loop: boolean } | null = null;
+  /** Reveal: one body after another. Home: 'reel', a slow fall to the nucleus and back. */
+  private tour: { at: number; each: number; stops: { level: number; pos: THREE.Vector3 }[] } | 'reel' | null = null;
+  /** The body rides along at a fixed spot on screen until the hider puts it somewhere. */
+  private carried = false; private carryAt = 0; private carryZ = NaN; private backZ = 0;
   private lastTick = -1; private lastLevel = -1; private frames = 0; private spent = 0;
   private ray = new THREE.Raycaster();
 
@@ -46,14 +49,14 @@ export class Game {
       onSettings: (patch) => this.net.send({ t: 'settings', patch }), onNextSeeker: (id) => this.net.send({ t: 'nextSeeker', id }), onKick: (id) => this.net.send({ t: 'kick', id }),
       onStart: () => this.net.send({ t: 'start' }), onEndGame: () => this.net.send({ t: 'endGame' }), onChat: (text) => this.net.send({ t: 'chat', text }),
       onTools: (p) => this.setTools(p), onUndo: () => this.undo(), onClearPaint: () => this.clearPaint(), onReady: (r) => this.setReady(r),
-      onDive: (l) => { this.tour = null; this.follow = null; this.release(); this.audio.play('dive'); this.world.rig.flyTo(l); },
+      onDive: (l) => { this.tour = null; this.follow = null; this.release(); if (this.tools.mode === 'paint') this.setTools({ mode: 'place' }); this.audio.play('dive'); this.world.rig.flyTo(l); },
       onScan: () => { this.net.send({ t: 'scan', level: this.world.rig.level }); }, onSpectate: (id) => { this.follow = id; this.tour = null; },
       onMute: (m) => this.audio.setMuted(m), onQuality: () => location.reload(), onPractice: () => this.startPractice(),
     }, { quality: world.quality });
     this.bindNet();
     attachInput(world, {
       grab: (x, y, touch) => this.grab(x, y, touch), drag: (x, y) => this.drag(x, y), dragEnd: (c) => this.dragEnd(c), tap: (x, y, t) => this.tap(x, y, t),
-      moved: () => { this.tour = null; if (this.follow && this.phase === 'seeking') { this.follow = null; } }, orbits: () => !!world.rig.lock,
+      moved: () => { if (this.tour) { this.tour = null; this.release(); this.world.rig.cancelFlight(); } if (this.follow && this.phase === 'seeking') { this.follow = null; } },
     });
     for (const e of ['pointerdown', 'keydown'] as const) addEventListener(e, () => this.audio.unlock(), { capture: true });
     addEventListener('resize', () => world.resize()); visualViewport?.addEventListener('resize', () => world.resize());
@@ -75,11 +78,9 @@ export class Game {
     this.reset(); this.phase = 'home'; this.state = null; this.inRoom = false; this.practice = false; this.setUrl(code ?? null);
     this.ui.showHome(code); void this.refresh(); this.showreel();
   }
-  /** The home backdrop: one slow fall through every scale. */
+  /** The home backdrop. */
   private showreel() {
-    this.world.rig.jump(0);
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const stops = LEVELS.map((_, i) => ({ z: i, x: 0, y: 0, dur: 7, hold: 1.2, cut: i === 0 })); this.tour = { at: 0, stops, loop: true };
+    this.world.rig.jump(0); if (!matchMedia('(prefers-reduced-motion: reduce)').matches) this.tour = 'reel';
   }
   private setUrl(code: string | null) { history.replaceState(null, '', code ? `/?join=${code}` : '/'); }
   private async refresh() { try { this.ui.setLobbies(await this.net.listLobbies()); } catch { this.ui.setLobbies(null); } }
@@ -147,8 +148,7 @@ export class Game {
     setTimeout(() => {
       if (this.phase !== 'reveal') return;
       const list = [...this.actors].sort(([a, x], [b, y]) => +!!this.player(a)?.foundAt - +!!this.player(b)?.foundAt || x.body.level - y.body.level).slice(0, 5); if (!list.length) return;
-      const each = 13 / list.length;
-      this.tour = { at: 0, loop: false, stops: list.map(([, a]) => ({ z: a.body.level + 0.52, x: a.body.pos[0], y: a.body.pos[2], dur: 1.1, hold: Math.max(1.2, each - 1.1), cut: true })) };
+      this.tour = { at: 0, each: 13 / list.length, stops: list.map(([, a]) => ({ level: a.body.level, pos: this.centre(a.body) })) };
     }, 250);
   }
 
@@ -191,27 +191,30 @@ export class Game {
 
   /* ---------------- hiding: place, pose, paint ---------------- */
   private enterHide() {
-    this.tools = { ...structuredClone(DEFAULT_TOOLS), brush: { ...this.tools.brush } }; this.contact = null; this.mapper = null;
-    this.ink.copy(cssToScene(this.tools.brush.color, this.look())); this.ui.setTools(this.tools); this.ui.setMyBody(null);
+    this.tools = { ...structuredClone(DEFAULT_TOOLS), brush: { ...this.tools.brush } }; this.contact = null; this.mapper = null; this.carried = true; this.carryZ = NaN;
+    this.ink.copy(cssToScene(this.tools.brush.color)); this.ui.setTools(this.tools); this.ui.setMyBody(null);
   }
-  private look(l = this.contact?.level ?? this.world.rig.level) { return { ...DEFAULT_LOOK, ...this.world.levels[l]?.look }; }
   private setTools(p: Partial<HiderTools>) {
     const t = this.tools, was = t.mode, col = t.brush.color; this.tools = { ...t, ...p, brush: { ...t.brush, ...p.brush } };
     if (this.tools.mode === 'paint' && !this.contact) { this.tools.mode = 'place'; this.ui.toast('Tap a surface to place your body first.'); }
-    if (this.tools.brush.color !== col) this.ink.copy(cssToScene(this.tools.brush.color, this.look()));
+    if (this.tools.brush.color !== col) this.ink.copy(cssToScene(this.tools.brush.color));
     this.ui.setTools(this.tools);
     if (['pose', 'spin', 'tilt', 'roll', 'scale', 'gloss', 'glow'].some((k) => k in p)) this.updateBody();
     if (this.tools.mode === was && was === 'paint' && this.world.rig.lock && ('pose' in p || 'scale' in p)) this.focusBody();
-    if (this.tools.mode !== was) { if (this.tools.mode === 'paint') this.focusBody(); else this.release(); this.restyle(); }
+    if (this.tools.mode !== was) { if (this.tools.mode === 'paint') { this.carried = false; this.recalibrate(); this.focusBody(); } else this.release(); this.restyle(); }
   }
+  private centre(b: Body) {
+    const geo = poseGeometry(b.pose).geometry; if (!geo.boundingBox) geo.computeBoundingBox();
+    return geo.boundingBox!.getCenter(new THREE.Vector3()).multiplyScalar(b.scale).applyQuaternion(new THREE.Quaternion().fromArray(b.quat)).add(new THREE.Vector3().fromArray(b.pos));
+  }
+  /** Leans in on the body for painting. Same viewing direction, so what you paint is what the searcher sees. */
   private focusBody() {
-    const c = this.contact; if (!c || !this.mine) return; const b = this.mine.body, s = b.scale, geo = poseGeometry(b.pose).geometry;
-    if (!geo.boundingBox) geo.computeBoundingBox();
-    const pos = geo.boundingBox!.getCenter(new THREE.Vector3()).multiplyScalar(s).applyQuaternion(new THREE.Quaternion().fromArray(b.quat)).add(new THREE.Vector3().fromArray(b.pos));
-    this.world.rig.cancelFlight(); if (this.world.rig.level !== c.level) this.world.rig.jump(c.level + 0.5, c.point.x, c.point.z);
-    this.world.rig.lock = { level: c.level, pos, min: 0.3, max: 1.08 - Math.log(s) / 3 }; this.world.rig.tz = c.level + 0.72; this.world.rig.tshift = innerWidth < 700 ? 0.13 : 0;
+    if (!this.contact || !this.mine) return; const b = this.mine.body, r = this.world.rig;
+    if (!r.lock) this.backZ = clamp(r.tz, b.level - 0.1, b.level + 0.3);
+    r.cancelFlight(); if (Math.abs(r.z - b.level) > 1) r.jump(b.level);
+    r.lock = { level: b.level, pos: this.centre(b), min: 0, max: 1.05 - Math.log(b.scale) / 3 }; r.tz = b.level + 0.72 - Math.log(b.scale) / 3; r.tshift = innerWidth < 700 ? 0.13 : 0;
   }
-  private release() { const r = this.world.rig; if (!r.lock) return; r.tz = Math.min(r.tz, r.lock.level + 0.5); r.lock = null; r.tshift = 0; }
+  private release() { const r = this.world.rig; if (!r.lock) return; r.lock = null; r.tz = this.backZ; r.tshift = 0; }
 
   private updateBody() {
     const c = this.contact; if (!c || !this.hiding) return; const t = this.tools;
@@ -226,19 +229,24 @@ export class Game {
   private recalibrate() { const c = this.contact; if (c) this.mapper = calibrate(this.world, c.level, c.point, c.normal); }
   private moveTo(p: Pick | null, quiet = false) {
     if (!p) { if (!quiet) this.ui.toast('Nothing to hold on to there.'); return false; }
-    if (Math.hypot(p.point.x, p.point.z) > PLATE_RADIUS) { if (!quiet) this.ui.toast('Too far out. Stay closer to the middle.'); return false; }
-    const first = !this.contact; this.contact = { level: p.level, point: p.point.clone(), normal: p.normal.clone() }; this.updateBody(); if (first) this.restyle(); return true;
+    if (Math.hypot(p.point.x, p.point.z) > PLATE_RADIUS * 1.3 || !this.world.inCommonView(p.level, p.point)) { if (!quiet) this.ui.toast('Too close to the edge. Some screens would not see you.'); return false; }
+    this.contact = { level: p.level, point: p.point.clone(), normal: p.normal.clone() }; this.updateBody(); return true;
+  }
+  /** Until it is placed by hand, the body stands near the middle of the view at whichever scale you are on. */
+  private carry() {
+    const r = this.world.rig, now = performance.now(); if (!this.carried || !this.hiding || r.lock || Math.abs(r.z - this.carryZ) < 0.004 || now - this.carryAt < 90) return;
+    this.carryAt = now; const c = this.world.canvas, level = Math.min(LEVEL_COUNT - 1, Math.max(0, Math.floor(r.z + 0.5)));
+    for (const [x, y] of [[0.5, 0.4], [0.42, 0.42], [0.58, 0.36], [0.5, 0.3], [0.4, 0.5]]) if (this.moveTo(this.world.pickLevel(level, c.clientWidth * x, c.clientHeight * y), true)) { this.carryZ = r.z; return; }
   }
   private brush() {
     const b = this.tools.brush; if (!this.mapper) this.recalibrate();
     return { kind: b.kind, color: this.mapper!(this.ink), radius: 0.018 + b.size * b.size * 0.26, opacity: b.opacity };
   }
-  private hitBody(x: number, y: number, touch = false, among: Character[] = this.mine ? [this.mine.c] : []): { hit: THREE.Intersection; id: string } | null {
-    const { level, camera } = this.world.active, r = this.world.canvas.getBoundingClientRect(), scene = this.world.levels[level]?.scene;
-    const objs = among.filter((c) => c.group.parent === scene).flatMap((c) => c.targets); if (!objs.length) return null;
-    for (const [dx, dy] of touch ? [[0, 0], [9, 0], [-9, 0], [0, 9], [0, -9]] : [[0, 0]]) {
-      this.ray.setFromCamera(new THREE.Vector2(((x + dx - r.left) / r.width) * 2 - 1, -((y + dy - r.top) / r.height) * 2 + 1), camera);
-      const hit = this.ray.intersectObjects(objs, true)[0]; if (hit) return { hit, id: hit.object.userData.characterId as string };
+  private hitBody(x: number, y: number, touch = false, among: Character[] = this.mine ? [this.mine.c] : []): { hit: THREE.Intersection; id: string; level: number } | null {
+    const w = this.world, n = w.rig.n, levels = w.rig.lock ? [w.rig.lock.level] : [n + 1, n, n - 1];
+    for (const [dx, dy] of touch ? [[0, 0], [9, 0], [-9, 0], [0, 9], [0, -9], [16, 0], [-16, 0], [0, 16], [0, -16]] : [[0, 0], [3, 0], [-3, 0], [0, 3], [0, -3]]) for (const level of levels) {
+      const scene = w.levels[level]?.scene, objs = scene ? among.filter((c) => c.group.parent === scene).flatMap((c) => c.targets) : []; if (!objs.length) continue;
+      this.ray.setFromCamera(w.ndc(x + dx, y + dy), w.camera(level)); const hit = this.ray.intersectObjects(objs, true)[0]; if (hit) return { hit, id: hit.object.userData.characterId as string, level };
     }
     return null;
   }
@@ -254,7 +262,7 @@ export class Game {
   }
   private drag(x: number, y: number) {
     if (this.painting) { const h = this.hitBody(x, y); if (h) this.mine?.c.extendStroke(h.hit); const t = performance.now(); if (t - this.lastPaint > 90) { this.lastPaint = t; this.audio.play('paint'); } }
-    else if (this.dragging) this.moveTo(this.world.pick(x, y), true);
+    else if (this.dragging) { this.carried = false; this.moveTo(this.world.pick(x, y), true); }
   }
   private dragEnd(_cancelled: boolean) {
     if (this.painting) { const s = this.mine?.c.endStroke(); if (s) this.sendStroke(s); this.painting = false; }
@@ -264,6 +272,7 @@ export class Game {
   private undo() { const c = this.mine?.c; if (!c?.strokeCount) return; c.undo(); if (!this.practice) this.net.send({ t: 'undo' }); this.audio.play('tap'); }
   private clearPaint() { const c = this.mine?.c; if (!c?.strokeCount) return; c.clear(); if (!this.practice) this.net.send({ t: 'clearPaint' }); this.audio.play('tap'); }
   private setReady(ready: boolean) {
+    this.carried = false;
     if (!this.contact) return; clearTimeout(this.bodyTimer); this.bodyTimer = 0; const b = this.mine?.body; if (b) this.net.send({ t: 'body', body: b });
     this.net.send({ t: 'ready', ready }); if (ready) { this.release(); this.setTools({ mode: 'look' }); this.audio.play('ready'); }
   }
@@ -271,16 +280,17 @@ export class Game {
   private tap(x: number, y: number, touch: boolean) {
     if (this.hiding && !this.me?.ready) {
       if (this.tools.eyedropper) {
-        this.ink.copy(this.world.sampleLinear(x, y, 2)); const color = sceneToCss(this.ink, this.look(this.world.rig.level));
+        this.ink.copy(this.world.sampleLinear(x, y, 2)); const color = sceneToCss(this.ink);
         this.tools = { ...this.tools, eyedropper: false, brush: { ...this.tools.brush, color } }; this.ui.setTools(this.tools); this.audio.play('tap');
-      } else if (this.tools.mode === 'place' && !this.hitBody(x, y)) { if (this.moveTo(this.world.pick(x, y))) { this.recalibrate(); this.audio.play('place'); } }
+      } else if (this.tools.mode === 'place' && !this.hitBody(x, y)) { if (this.moveTo(this.world.pick(x, y))) {
+        this.carried = false; this.recalibrate(); this.audio.play('place'); const r = this.world.rig, l = this.contact!.level; if (r.z < l - 0.25) r.flyTo(l);
+      } }
       return;
     }
     if (this.hunting && !this.world.rig.flying) {
       const left = [...this.actors].filter(([id]) => !this.player(id)?.foundAt).map(([, a]) => a.c), h = this.hitBody(x, y, touch, left), wall = this.world.pick(x, y);
-      const level = this.world.rig.level, ok = h && (!wall || h.hit.distance <= wall.distance + 0.25);
-      if (!ok && !wall) return; // sky
-      this.sendView(true); this.net.send({ t: 'tag', id: ok ? h.id : null, level });
+      const ok = h && (!wall || (wall.level === h.level && h.hit.distance <= wall.distance + 0.25)); if (!ok && !wall) return; // sky
+      this.sendView(true); this.net.send({ t: 'tag', id: ok ? h.id : null, level: ok ? h.level : wall!.level });
     }
   }
 
@@ -291,26 +301,24 @@ export class Game {
     const k = JSON.stringify(view); if (!force && k === this.lastView) return; this.lastView = k; this.viewSent = now; this.net.send({ t: 'view', view });
   }
   private runTour(dt: number) {
-    const t = this.tour, r = this.world.rig; if (!t) { this.world.fade = Math.max(0, this.world.fade - dt * 3); return; }
-    if (this.phase !== 'reveal') r.tyaw += dt * 0.035; else r.tyaw += dt * 0.12;
-    const total = t.stops.map((s) => s.dur + s.hold), sum = total.reduce((a, b) => a + b, 0), before = t.at; t.at += dt;
-    let start = 0; for (let i = 0; i < t.stops.length; i++) {
-      const s = t.stops[i]; if (before <= start && t.at > start) { if (s.cut) { r.jump(Math.max(0, s.z - (this.phase === 'reveal' ? 0.3 : 0)), s.x, s.y); this.world.fade = 1; } r.flyTo(s.z, s.x, s.y, { dur: s.dur }); }
-      start += total[i];
-    }
-    const ending = t.loop && t.at > sum - 0.6; this.world.fade = clamp(this.world.fade + dt * (ending ? 2.2 : -2.2), 0, 1);
-    if (t.at > sum) { if (t.loop) t.at = 0; else this.tour = null; }
+    const t = this.tour, r = this.world.rig, fade = (to: number) => { this.world.fade += clamp(to - this.world.fade, -dt * 3, dt * 3); };
+    if (t === 'reel') { if (!r.flying) r.flyTo(r.z < 5 ? LEVEL_COUNT - 0.9 : 0, r.z < 5 ? 48 : 30); return fade(0); }
+    if (!t || this.phase !== 'reveal') return fade(0);
+    const i = Math.floor(t.at / t.each), into = t.at - i * t.each, s = t.stops[i]; t.at += dt;
+    if (!s) { this.tour = null; this.backZ = r.z; this.release(); return; }
+    if (into < dt * 1.5 || !r.lock) { if (i === 0 || t.stops[i - 1].level !== s.level) { r.lock = null; r.jump(s.level); this.world.fade = 1; } r.lock = { level: s.level, pos: s.pos, min: 0, max: 1 }; this.backZ = s.level; r.tz = s.level + 0.5; }
+    fade(0);
   }
   private frame(dt: number) {
     const w = this.world, r = w.rig; this.runTour(dt);
-    if (this.follow && this.phase === 'seeking') { const v = this.views.get(this.follow); if (v) r.track(v, dt); }
+    if (this.follow && this.phase === 'seeking') { const v = this.views.get(this.follow); if (v) r.track(v.z); }
     for (const a of this.actors.values()) { a.c.update(dt, w.time); if (a.c.moving) w.touchShadows(a.body.level); }
-    if (this.hunting) this.sendView();
+    this.carry(); if (this.hunting) this.sendView();
     const level = r.level; if (level !== this.lastLevel) { this.lastLevel = level; if (!this.contact) this.mapper = null; }
     this.audio.setZoom(r.z);
     const end = this.practice ? null : this.state?.phaseEndsAt ?? null, now = this.net.serverNow(), left = end === null ? null : Math.max(0, end - now);
     if (left !== null && left < 10_000 && (this.phase === 'hiding' || this.phase === 'seeking')) { const s = Math.ceil(left / 1000); if (s !== this.lastTick) { this.lastTick = s; this.audio.play('tick'); } }
-    this.ui.setHud({ z: r.z, level, canDive: !r.lock && !r.flying && r.anchorDist() < 3 && r.z - r.n < 0.75, remainingMs: left, scanReadyInMs: Math.max(0, this.scanAt - now) });
+    this.ui.setHud({ z: r.z, level, canDive: false, remainingMs: left, scanReadyInMs: Math.max(0, this.scanAt - now) });
     this.govern(dt);
   }
   /** Trades resolution for frame rate, slowly, so weak GPUs stay playable. */

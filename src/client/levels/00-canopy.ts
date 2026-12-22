@@ -151,7 +151,7 @@ const build: LevelFactory = (ctx) => {
 
   return {
     scene, anchor: new THREE.Vector3(AX, 0.1, AZ), heightAt: (x, z) => Math.max(WATER, ground(x, z)) + 0.9 * forestMask(x, z), pickables, sun, pitch: 50,
-    look: { exposure: 1, bloom: 0.3, bloomThreshold: 1.1, ao: 0.7, dof: 0.12, saturation: 0.97, contrast: 1.12, vignette: 0.28 }, update: (f) => A.update(f),
+    look: { exposure: 1, saturation: 0.97, contrast: 1.12 }, update: (f) => A.update(f),
   };
   function groundMaterial(maps: typeof gm) { const m = new THREE.MeshStandardMaterial({ map: maps.map, normalMap: maps.normalMap, roughness: 0.95, vertexColors: true }); extend(m, 'zhGr0', (s) => { s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', 'vec4 zhT=texture2D(map,vMapUv); vec4 zhU=texture2D(map,vMapUv*.31+.4); diffuseColor.rgb*=zhT.rgb*zhT.rgb*2.2*(.5+1.3*zhU.g*zhU.g);'); }); return m; }
 };

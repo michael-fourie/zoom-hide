@@ -105,7 +105,7 @@ const build: LevelFactory = (ctx) => {
   return {
     scene, sun, pickables, anchor: new THREE.Vector3(ANCHOR7[0], topY, ANCHOR7[1]), pitch: 46,
     heightAt: (x, z) => { const a = Math.hypot(x - ANCHOR7[0], z - ANCHOR7[1]); return H(x, z) + 0.09 + 0.18 * (1 - smoothstep(0.45, 0.95, a)); },
-    look: { exposure: 1, bloom: 0.22, bloomThreshold: 1.1, vignette: 0.28, saturation: 1, contrast: 1.03, ao: 0.9, dof: 0.55 },
+    look: { exposure: 1, saturation: 1, contrast: 1.03 },
     update(f) { clock.value = f.time; },
   };
 };

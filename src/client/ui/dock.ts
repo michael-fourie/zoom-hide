@@ -11,7 +11,7 @@ const BRUSHES: [BrushKind, string][] = [['soft', 'Soft brush'], ['hard', 'Hard b
 const HINT: Record<HiderTools['mode'], string> = {
   place: 'Tap any surface to stick your body there.',
   paint: 'Drag on your body to paint.\nUse the dropper to copy a colour.',
-  look: 'Drag to move, pinch to zoom, twist to turn.',
+  look: 'Pinch, scroll or drag up and down to zoom.',
 };
 const deg = (v: number) => `${Math.round(v)}°`, pct = (v: number) => `${Math.round(v * 100)}%`;
 type Key = 'spin' | 'tilt' | 'roll' | 'scale' | 'size' | 'opacity' | 'gloss' | 'glow';

@@ -113,7 +113,7 @@ const build: LevelFactory = (ctx) => {
   return {
     scene, anchor, sun, pickables: picks, pitch: 50,
     heightAt: (x, z) => { const t = 1 - smoothstep(0.7, 2.2, Math.hypot(x, z)); return soft(x, z) * (1 - t) + anchor.y * t; },
-    look: { bloom: 0.34, bloomThreshold: 1.05, vignette: 0.32, saturation: 1.06, contrast: 1.1, ao: 0.9, dof: 0.35 },
+    look: { saturation: 1.06, contrast: 1.1 },
     update: (f) => { time.value = f.time; },
   };
 };
