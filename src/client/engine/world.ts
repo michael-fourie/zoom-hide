@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { acceleratedRaycast, computeBoundsTree } from 'three-mesh-bvh';
 import { BASE_DIST, LEVEL_COUNT, RATIO } from '../../shared/levels';
 import { LEVEL_FACTORIES } from '../levels';
 import { Compositor, DEFAULT_RIM, SHOT_DIST, SHOT_RADIUS, type Impostor } from './compositor';
@@ -8,6 +9,15 @@ import { DEFAULT_LOOK, type Level, type Look, type Quality } from './types';
 
 export interface Pick { level: number; point: THREE.Vector3; normal: THREE.Vector3; object: THREE.Object3D; distance: number }
 
+// Taps and the carried body raycast dense scenery many times a second.
+THREE.Mesh.prototype.raycast = acceleratedRaycast;
+/** Objects with a raycast of their own (height grids, sphere heaps) may carry no triangles, and do not need a tree. */
+function indexForPicking(o: THREE.Object3D) {
+  const m = o as THREE.Mesh, g = m.geometry as (THREE.BufferGeometry & { boundsTree?: unknown }) | undefined;
+  if (!m.isMesh || !g?.attributes?.position?.count || g.boundsTree) return;
+  if (m.raycast !== THREE.Mesh.prototype.raycast && !(m as THREE.InstancedMesh).isInstancedMesh) return;
+  computeBoundsTree.call(g as never, { indirect: true } as never);
+}
 const FOV = 42;
 
 export class World {
@@ -53,6 +63,7 @@ export class World {
       if (lv.scene.fog instanceof THREE.FogExp2) this.fogBase.set(i, lv.scene.fog.density);
       if (lv.sun) { if (!lv.sun.parent) lv.scene.add(lv.sun); lv.sun.shadow.autoUpdate = !!lv.dynamicShadows; lv.sun.shadow.needsUpdate = true; }
       lv.scene.updateMatrixWorld(true);
+      for (const root of lv.pickables) root.traverse(indexForPicking);
     })();
     this.building.set(i, p); return p;
   }
@@ -134,7 +145,8 @@ export class World {
   /** Focus distance in level l's units. */
   distance(l: number) { return this.rig.dist * RATIO ** (l - this.rig.n); }
 
-  private syncCams() {
+  /** Points the cameras where the rig is now. Rendering does this too; call it to pick right after the rig moved. */
+  syncCams() {
     const rig = this.rig, { w, h } = this.comp.size, [P, A, B] = this.cams;
     for (const c of this.cams) if (Math.abs(rig.shift) > 1e-4) c.setViewOffset(w, h, 0, rig.shift * h, w, h); else if (c.view?.enabled) c.clearViewOffset();
     rig.apply(A); const a = this.levels[rig.n]?.anchor, p = this.levels[rig.n - 1]?.anchor;

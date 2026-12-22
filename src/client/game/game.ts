@@ -24,6 +24,8 @@ export function defaultQuality(): Quality {
 
 interface Actor { c: Character; body: Body }
 
+/** Hiders land this far into a scale, where their body is a comfortable size. */
+const ARRIVE = 0.35;
 export class Game {
   private ui: UI; private audio = createAudio(); private net = new Net();
   private state: RoomState | null = null; private practice = false; private inRoom = false;
@@ -39,17 +41,19 @@ export class Game {
   /** Reveal: one body after another. Home: 'reel', a slow fall to the nucleus and back. */
   private tour: { at: number; each: number; stops: { level: number; pos: THREE.Vector3 }[] } | 'reel' | null = null;
   /** The body rides along at a fixed spot on screen until the hider puts it somewhere. */
+  private selfTag = document.createElement('div'); private tagAt = new THREE.Vector3();
   private carried = false; private carryAt = 0; private carryZ = NaN; private backZ = 0;
   private lastTick = -1; private lastLevel = -1; private frames = 0; private spent = 0;
   private ray = new THREE.Raycaster();
 
   constructor(readonly world: World, root: HTMLElement) {
+    this.selfTag.className = 'self-tag'; this.selfTag.hidden = true; this.selfTag.innerHTML = '<b>You</b>'; root.insertAdjacentElement('beforebegin', this.selfTag);
     this.ui = createUI(root, {
       onHost: (o) => void this.host(o), onJoin: (c, n) => this.join(c, n), onRefreshLobbies: () => void this.refresh(), onLeave: () => this.leave(),
       onSettings: (patch) => this.net.send({ t: 'settings', patch }), onNextSeeker: (id) => this.net.send({ t: 'nextSeeker', id }), onKick: (id) => this.net.send({ t: 'kick', id }),
       onStart: () => this.net.send({ t: 'start' }), onEndGame: () => this.net.send({ t: 'endGame' }), onChat: (text) => this.net.send({ t: 'chat', text }),
       onTools: (p) => this.setTools(p), onUndo: () => this.undo(), onClearPaint: () => this.clearPaint(), onReady: (r) => this.setReady(r),
-      onDive: (l) => { this.tour = null; this.follow = null; this.release(); if (this.tools.mode === 'paint') this.setTools({ mode: 'place' }); this.audio.play('dive'); this.world.rig.flyTo(l); },
+      onDive: (l) => { this.tour = null; this.follow = null; this.release(); if (this.tools.mode === 'paint') this.setTools({ mode: 'place' }); this.audio.play('dive'); this.world.rig.flyTo(this.carried && this.hiding ? l + ARRIVE : l); },
       onScan: () => { this.net.send({ t: 'scan', level: this.world.rig.level }); }, onSpectate: (id) => { this.follow = id; this.tour = null; },
       onMute: (m) => this.audio.setMuted(m), onQuality: () => location.reload(), onPractice: () => this.startPractice(),
     }, { quality: world.quality });
@@ -90,7 +94,7 @@ export class Game {
   private join(code: string, name: string) { this.inRoom = true; this.setUrl(code); this.net.connect(code, name); }
   private leave() { if (this.inRoom) this.net.leave(); this.goHome(); }
   private startPractice() {
-    this.reset(); this.practice = true; this.phase = 'practice'; this.ui.setRoom(null, null, true); this.world.rig.jump(1); this.enterHide();
+    this.reset(); this.practice = true; this.phase = 'practice'; this.ui.setRoom(null, null, true); this.world.rig.jump(1 + ARRIVE); this.enterHide();
   }
   private reset() {
     for (const id of [...this.actors.keys()]) this.drop(id);
@@ -135,7 +139,7 @@ export class Game {
     if (s.phase === 'hiding' && (was !== 'hiding' || round !== s.round)) {
       for (const id of [...this.actors.keys()]) this.drop(id);
       this.follow = null; this.views.clear(); this.tour = null; this.scanAt = 0; this.release(); this.audio.play('start');
-      this.world.rig.jump(1); if (this.me?.role === 'hider') this.enterHide();
+      this.world.rig.jump(1); if (this.me?.role === 'hider') { this.world.rig.jump(1 + ARRIVE); this.enterHide(); }
     } else if (s.phase === 'seeking' && (was !== 'seeking' || role !== this.me?.role)) {
       this.release(); if (was !== 'seeking') this.audio.play('start');
       if (this.me?.role === 'seeker' && was !== 'seeking') { for (const id of [...this.actors.keys()]) this.drop(id); this.world.rig.jump(0); }
@@ -234,9 +238,20 @@ export class Game {
   }
   /** Until it is placed by hand, the body stands near the middle of the view at whichever scale you are on. */
   private carry() {
-    const r = this.world.rig, now = performance.now(); if (!this.carried || !this.hiding || r.lock || Math.abs(r.z - this.carryZ) < 0.004 || now - this.carryAt < 90) return;
-    this.carryAt = now; const c = this.world.canvas, level = Math.min(LEVEL_COUNT - 1, Math.max(0, Math.floor(r.z + 0.5)));
+    const r = this.world.rig, now = performance.now(); if (!this.carried || !this.hiding || r.lock || Math.abs(r.z - this.carryZ) < 0.004 || now - this.carryAt < 30) return;
+    this.world.syncCams(); this.carryAt = now; const c = this.world.canvas, level = Math.min(LEVEL_COUNT - 1, Math.max(0, Math.floor(r.z + 0.25)));
     for (const [x, y] of [[0.5, 0.4], [0.42, 0.42], [0.58, 0.36], [0.5, 0.3], [0.4, 0.5]]) if (this.moveTo(this.world.pickLevel(level, c.clientWidth * x, c.clientHeight * y), true)) { this.carryZ = r.z; return; }
+  }
+  /** A name tag over your own body while it is small, so it can never be mistaken for scenery. Only you see it. */
+  private tagSelf() {
+    const w = this.world, el = this.selfTag, m = this.mine, r = w.rig; let show = false;
+    if (m && this.hiding && !r.lock && Math.abs(m.body.level - r.n) <= 1) {
+      const cam = w.camera(m.body.level), c = w.canvas, g = m.c.group.position, a = this.tagAt.copy(g).project(cam), x = a.x, y = a.y;
+      const b = this.tagAt.set(0, m.body.scale, 0).applyQuaternion(cam.quaternion).add(g).project(cam), tall = Math.hypot((b.x - x) * c.clientWidth, (b.y - y) * c.clientHeight) / 2;
+      show = b.z < 1 && Math.abs(x) < 1 && Math.abs(y) < 1 && tall > 1.5 && tall < 110;
+      if (show) el.style.transform = `translate(${((x + 1) / 2) * c.clientWidth}px, ${((1 - y) / 2) * c.clientHeight - tall * 0.75 - 4}px)`;
+    }
+    if (el.hidden === show) el.hidden = !show;
   }
   private brush() {
     const b = this.tools.brush; if (!this.mapper) this.recalibrate();
@@ -313,7 +328,7 @@ export class Game {
     const w = this.world, r = w.rig; this.runTour(dt);
     if (this.follow && this.phase === 'seeking') { const v = this.views.get(this.follow); if (v) r.track(v.z); }
     for (const a of this.actors.values()) { a.c.update(dt, w.time); if (a.c.moving) w.touchShadows(a.body.level); }
-    this.carry(); if (this.hunting) this.sendView();
+    this.carry(); this.tagSelf(); if (this.hunting) this.sendView();
     const level = r.level; if (level !== this.lastLevel) { this.lastLevel = level; if (!this.contact) this.mapper = null; }
     this.audio.setZoom(r.z);
     const end = this.practice ? null : this.state?.phaseEndsAt ?? null, now = this.net.serverNow(), left = end === null ? null : Math.max(0, end - now);

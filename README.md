@@ -25,12 +25,10 @@ Fits the Workers free plan (SQLite-backed Durable Objects, static assets).
 
 | | Touch | Mouse and keyboard |
 |---|---|---|
-| Move | one finger | drag, WASD |
-| Zoom | pinch | wheel, R / F |
-| Turn and tilt | twist, two fingers up or down | right-drag, Q / E |
+| Zoom in and out | pinch, or slide one finger up and down | wheel, drag up and down, W / S |
 | Change scale | tap the ladder, or keep zooming in over the centre feature | same |
 
-Hiders: tap a surface to place the body, drag it to move, then Paint. "Pick from scene" copies a colour exactly as lit.
+Hiders: your body rides along on screen as you zoom. Tap a surface to place it, drag it to move, then Paint. "Pick from scene" copies a colour exactly as lit.
 Searchers: tap a body to catch it. A wrong tap costs time. "Scan this scale" tells you how many hide there.
 
 ## Tests
